@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   scanDirectoryHandle,
   uploadScannedImages,
+  isEligibleMainImage,
   ensureObjectUrl,
   type ScannedProduct,
   type ScannedImageFile,
@@ -776,6 +777,51 @@ export default function AllInOneRegisterPanel() {
   const [rows, setRows] = useState<Row[]>([]);
   // 대표컷 후보 펼침 상태 — 새 생성 시작 시 함께 초기화하므로 rows 와 같이 위에 선언한다.
   const [openMain, setOpenMain] = useState<Record<string, boolean>>({});
+  // 이미지 실제 크기(objectUrl → px). 쿠팡은 대표·서브 모두 가로·세로 500px 이상만 받는다 —
+  //   작은 컷은 고르지 못하게 막고, 이미 대표로 잡혀 있으면 규격에 맞는 컷으로 자동 교체한다.
+  const [imgDims, setImgDims] = useState<Record<string, { w: number; h: number }>>({});
+  const dimsPending = useRef(new Set<string>());
+  const measureImage = useCallback((url: string | undefined) => {
+    if (!url || dimsPending.current.has(url)) return;
+    dimsPending.current.add(url);
+    const im = new Image();
+    im.onload = () => setImgDims((p) => ({ ...p, [url]: { w: im.naturalWidth, h: im.naturalHeight } }));
+    im.src = url;
+  }, []);
+  const isSmallImage = useCallback((img: ScannedImageFile | undefined) => {
+    const d = img?.objectUrl ? imgDims[img.objectUrl] : undefined;
+    return !!d && (d.w < 500 || d.h < 500);
+  }, [imgDims]);
+  useEffect(() => {
+    for (const r of rows) for (const m of r.mainImages) if (m.objectUrl && !imgDims[m.objectUrl]) measureImage(m.objectUrl);
+  }, [rows, imgDims, measureImage]);
+  // 500px 미만 컷이 대표면 크기가 확인된 규격 컷으로 바꾸고, 서브 선택에서도 뺀다.
+  useEffect(() => {
+    setRows((prev) => {
+      let changed = false;
+      const next = prev.map((r) => {
+        if (r.status === 'success') return r;
+        let { selectedMainIdx, pickedMain } = r;
+        if (isSmallImage(r.mainImages[selectedMainIdx])) {
+          const okIdx = r.mainImages.findIndex((m) => !!m.objectUrl && !!imgDims[m.objectUrl] && !isSmallImage(m));
+          if (okIdx >= 0) {
+            selectedMainIdx = okIdx;
+            const name = r.mainImages[okIdx].name;
+            if (pickedMain) pickedMain = [name, ...pickedMain.filter((n) => n !== name)].slice(0, GALLERY_MAX);
+          }
+        }
+        if (pickedMain) {
+          const mainName = r.mainImages[selectedMainIdx]?.name;
+          const filtered = pickedMain.filter((n) => n === mainName || !isSmallImage(r.mainImages.find((m) => m.name === n)));
+          if (filtered.length !== pickedMain.length) pickedMain = filtered;
+        }
+        if (selectedMainIdx === r.selectedMainIdx && pickedMain === r.pickedMain) return r;
+        changed = true;
+        return { ...r, selectedMainIdx, pickedMain };
+      });
+      return changed ? next : prev;
+    });
+  }, [imgDims, isSmallImage]);
   // 로컬 이미지가 깨졌는지 — 도우미가 업데이트·재시작하면 로컬서버 포트가 바뀌어 카드에 박힌
   //   http://127.0.0.1:<옛포트>/... URL 이 전부 죽는다. 하나라도 로드 실패하면 감지해 배너로 안내.
   const [imagesStale, setImagesStale] = useState(false);
@@ -1649,6 +1695,7 @@ export default function AllInOneRegisterPanel() {
    * 안 그러면 대표만 바뀌고 쿠팡에 올라가는 0번은 그대로인, 화면과 결과가 어긋나는 상태가 된다.
    */
   const selectMain = async (uid: string, idx: number, img: ScannedImageFile) => {
+    if (isSmallImage(img)) return; // 500px 미만은 쿠팡이 거절 — 대표로 지정 불가
     if (!img.objectUrl) await ensureObjectUrl(img);
     setRows((prev) => prev.map((r) => {
       if (r.uid !== uid) return r;
@@ -2660,7 +2707,9 @@ export default function AllInOneRegisterPanel() {
           const mainOrdered = galleryNames
             .map((n) => mainByName.get(n))
             .filter((x): x is ScannedImageFile => !!x);
-          const mainUrls = (await uploadScannedImages(mainOrdered, GALLERY_MAX, wm)).filter(Boolean);
+          const eligibleMain = (await Promise.all(mainOrdered.map(async img =>
+            await isEligibleMainImage(img) ? img : null))).filter((img): img is ScannedImageFile => img !== null);
+          const mainUrls = (await uploadScannedImages(eligibleMain, GALLERY_MAX, wm)).filter(Boolean);
           // 본문 교차 이미지는 리뷰컷만(detailUrls 비움).
           // ⚠️ 소싱처 상세컷("상품 상세정보" 섹션)은 **쓰지 않는다**(사용자 확정) — 멤버십·적립 배너가
           //    섞여 들어오는 데다, 상품 정보는 아래 product_info(상품정보제공고시)로 충분하다.
@@ -3611,6 +3660,9 @@ export default function AllInOneRegisterPanel() {
                           <span className="text-gray-400"> (대표 1 + 서브 {Math.max(0, pickedNames.length - 1)})</span>
                         </span>
                         <span className="text-gray-400">· 타일을 눌러 고르고, ★ 로 대표를 정합니다</span>
+                        {isSmallImage(r.mainImages[r.selectedMainIdx]) && (
+                          <span className="text-red-600 font-medium">대표컷이 500px 미만 — 규격에 맞는 컷을 ★로 지정하세요</span>
+                        )}
                         <span className="flex-1" />
                         {editable && unpicked.length > 0 && (
                           <button type="button"
@@ -3639,14 +3691,20 @@ export default function AllInOneRegisterPanel() {
                           const isPicked = pickedSet.has(img.name);
                           // 한도가 찼는데 안 골라 둔 컷 — 왜 안 눌리는지 말해 준다(조용히 무시하지 않는다).
                           const capBlocked = !isPicked && atCap;
+                          // 500px 미만 — 쿠팡이 거절하므로 새로 고를 수 없다(이미 고른 건 빼기만 허용).
+                          const dim = img.objectUrl ? imgDims[img.objectUrl] : undefined;
+                          const tooSmall = isSmallImage(img);
+                          const pickBlocked = capBlocked || (tooSmall && !isPicked);
                           return (
                           <div key={`${img.name}-${i}`} role="button" tabIndex={editable ? 0 : -1}
-                            onClick={() => editable && !capBlocked && toggleMainPick(r.uid, img.name)}
-                            title={capBlocked
+                            onClick={() => editable && !pickBlocked && toggleMainPick(r.uid, img.name)}
+                            title={tooSmall && !isPicked
+                              ? `${dim?.w}×${dim?.h}px — 쿠팡은 가로·세로 500px 이상만 받아 고를 수 없습니다.`
+                              : capBlocked
                               ? `쿠팡 한도 ${GALLERY_MAX}장을 이미 채웠습니다 — 다른 컷을 빼야 넣을 수 있습니다.`
                               : isMain ? `대표컷 · ${img.name}`
                                 : `${isPicked ? '올립니다(서브)' : '안 올립니다'} · ${i < r.regenCount ? '누끼 가공본 · ' : ''}${img.name}`}
-                            className={`relative flex-none w-14 h-14 rounded-md overflow-hidden border-2 ${editable && !capBlocked ? 'cursor-pointer' : ''} ${
+                            className={`relative flex-none w-14 h-14 rounded-md overflow-hidden border-2 ${editable && !pickBlocked ? 'cursor-pointer' : tooSmall ? 'cursor-not-allowed' : ''} ${
                               isMain ? 'border-[#E31837]' : isPicked ? 'border-blue-400' : 'border-transparent hover:border-gray-300'
                             } ${isPicked ? '' : 'opacity-40 grayscale'}`}>
                             {img.objectUrl
@@ -3659,9 +3717,12 @@ export default function AllInOneRegisterPanel() {
                               <span className="absolute bottom-0 inset-x-0 bg-sky-600/85 text-white text-[9px] leading-tight text-center">리뷰</span>
                             )}
                             {/* ★ = 대표 지정. 예전엔 타일 클릭이 곧 대표라 "여러 장 고르기"를 할 자리가 없었다. */}
+                            {tooSmall && (
+                              <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 bg-red-600/90 text-white text-[9px] leading-tight text-center">500px 미만</span>
+                            )}
                             {isMain ? (
                               <span className="absolute top-0 left-0 bg-[#E31837] text-white text-[9px] leading-none px-1 py-0.5 rounded-br">★대표</span>
-                            ) : editable && (
+                            ) : editable && !tooSmall && (
                               <button type="button" title="이 컷을 대표로"
                                 onClick={(ev) => { ev.stopPropagation(); void selectMain(r.uid, i, img); }}
                                 className="absolute top-0 left-0 bg-black/45 hover:bg-[#E31837] text-white text-[10px] leading-none w-4 h-4 rounded-br flex items-center justify-center">★</button>

@@ -28,6 +28,7 @@ const jiti = createJiti(import.meta.url, {
   alias: { '@': new URL('./src', import.meta.url).pathname.replace(/^\//, '') },
 });
 const { isDetailExtractable, unsupportedReason } = await jiti.import('./src/lib/megaload/naver-store-type.ts');
+const { activeSellerHelpers } = await jiti.import('./src/lib/megaload/detail-queue-assign.ts');
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false },
@@ -77,16 +78,24 @@ if (!APPLY) {
 const now = new Date().toISOString();
 let queued = 0;
 
+// 배정 로직은 라우트와 같은 모듈을 쓴다 — 두 곳에 복사하면 한쪽만 고쳐진다.
+const sellers = await activeSellerHelpers(supabase);
+console.log(sellers.length
+  ? `배정 대상 셀러 도우미 ${sellers.length}대 — 대당 약 ${Math.ceil(queueable.length / sellers.length)}건`
+  : '살아있는 셀러 도우미가 없습니다 — 관리자 PC 가 전량 처리합니다.');
+
 // requested 로 올린다. 500건씩 끊어 처리 — 한 번에 수천 건을 밀면 타임아웃이 난다.
 for (let i = 0; i < queueable.length; i += 500) {
   const chunk = queueable.slice(i, i + 500);
+  // 청크 단위로 담당자를 돌린다 — 500건씩 한 셀러에게 가므로 전체적으로는 고르게 나뉜다.
+  const owner = sellers.length ? sellers[(i / 500) % sellers.length] : null;
   const { error } = await supabase
     .from('sh_naver_sourcing_products')
-    .update({ detail_status: 'requested', detail_requested_at: now })
+    .update({ detail_status: 'requested', detail_requested_at: now, detail_requested_by: owner })
     .in('id', chunk.map((r) => r.id));
   if (error) { console.error(`\n큐 등록 실패(${i}~):`, error.message); break; }
   queued += chunk.length;
-  console.log(`  큐 등록 ${queued}/${queueable.length}`);
+  console.log(`  큐 등록 ${queued}/${queueable.length}${owner ? ` → ${owner.slice(0, 8)}` : ''}`);
 }
 
 // 못 뽑는 주소는 failed 로 확정 — 도우미가 붙잡고 무한 재시도하지 않게.
@@ -101,5 +110,7 @@ for (let i = 0; i < blocked.length; i += 500) {
 }
 
 console.log(`\n큐 등록 ${queued}건 · 추출불가 확정 ${marked}건`);
-console.log('이제 관리자 PC 의 도우미가 5건씩 가져가 상세를 수집합니다.');
+console.log(sellers.length
+  ? `이제 관리자 PC + 셀러 도우미 ${sellers.length}대가 나눠 상세를 수집합니다(셀러는 네이버 로그인된 PC만).`
+  : '이제 관리자 PC 의 도우미가 5건씩 가져가 상세를 수집합니다.');
 console.log('진행 확인: node test-queue-detail-collect.mjs (상태별 잔량이 보입니다)');

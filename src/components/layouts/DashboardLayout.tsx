@@ -25,6 +25,10 @@ export interface PaymentLockData {
   overdueSince: string | null;  // yyyy-MM-dd
   hasCard: boolean;
   exemptUntil: string | null;
+  /** 낼 돈이 있는데 직전 결제가 거절됐거나 카드가 아예 없음 — 락 단계와 무관하게 경고한다 */
+  chargeFailed?: boolean;
+  /** 밀린 수수료 총액(월 무관). feePaymentBadge 는 전월 1건만 보므로 묵은 미납은 여기서 본다 */
+  unpaidTotal?: number;
 }
 
 interface DashboardLayoutProps {
@@ -80,14 +84,18 @@ export default function DashboardLayout({
 
   // 모달 표시 정책:
   //   - Hard block (닫기 불가):  payment_lock_level === 3 (완전 봉쇄) 만
-  //   - Soft warning (닫기 가능): L1/L2 락 단계일 때만
-  //   - "카드 미등록 + 미납" 만으로는 모달을 아예 띄우지 않음 —
-  //     사이드바·메가로드 링크 클릭을 막지 않도록. 미납은 이미 feePaymentBadge
-  //     로 상단에 표시되므로 사용자 인지에 문제 없음.
+  //   - Soft warning (닫기 가능): L1/L2 락 단계, 그리고 "결제 거절" 상태(L0 포함)
+  //
+  //   ⚠ 과거엔 L1 이상에서만 모달을 띄웠다. 그런데 관리자 즉시청구로 거절되면
+  //     payment_overdue_since 가 안 찍혀 락 단계가 영영 0 이라, 카드가 거절된 셀러에게
+  //     경고가 단 한 번도 뜨지 않았다(실측 2026-11-04: 거절 5명 중 4명이 무고지 상태).
+  //     이제 "낼 돈 있음 + (직전 결제 거절 | 카드 없음)" 이면 락 단계와 무관하게 알린다.
+  //     닫기 가능한 soft 모달이라 사이드바·메가로드 이동은 막지 않는다.
   const isHardBlock = effectiveLockLevel === 3;
   const isSoftWarning = effectiveLockLevel === 1 || effectiveLockLevel === 2;
+  const isChargeFailed = effectiveLockLevel === 0 && !!paymentLock?.chargeFailed;
   const showForcedOverlay = variant === 'user' && (
-    isHardBlock || (isSoftWarning && !lockModalDismissed)
+    isHardBlock || ((isSoftWarning || isChargeFailed) && !lockModalDismissed)
   );
 
   const isOverdue = feePaymentBadge?.status === 'overdue' || effectiveLockLevel >= 1;
@@ -97,7 +105,19 @@ export default function DashboardLayout({
 
   // Lock 레벨별 UI 메타
   const lockMeta: Record<0 | 1 | 2 | 3, { title: string; subtitle: string; bannerBg: string; restrictions: string[] }> = {
-    0: { title: '수수료 납부가 필요합니다', subtitle: '결제 카드를 등록하고 바로 납부해주세요', bannerBg: 'bg-amber-500', restrictions: [] },
+    // L0 — 락은 아직 안 걸렸지만 카드가 거절됐거나 미등록인 상태(isChargeFailed).
+    //   이전엔 L0 에서 모달이 뜨지 않아 이 문구가 한 번도 쓰이지 않았다.
+    0: {
+      title: paymentLock?.hasCard ? '수수료 결제가 실패했습니다' : '결제 카드가 등록되어 있지 않습니다',
+      subtitle: paymentLock?.hasCard
+        ? '등록된 카드로 결제되지 않았습니다 — 결제 수단을 변경해주세요'
+        : '밀린 수수료가 있습니다 — 결제 카드를 등록해주세요',
+      bannerBg: 'bg-amber-500',
+      restrictions: [
+        '미납이 계속되면 신규 상품 등록이 차단됩니다',
+        '이후 모든 쓰기 작업 차단 → 서비스 완전 차단으로 단계적 상승',
+      ],
+    },
     1: {
       title: '⚠️ L1 부분 차단 중',
       subtitle: `미납 ${daysSinceOverdue}일 경과 · ${daysUntilNextLevel ?? 0}일 뒤 L2 전체 차단`,
@@ -197,7 +217,10 @@ export default function DashboardLayout({
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-semibold text-red-700">현재 상태</span>
                   <span className="text-xs font-bold text-red-800">
-                    L{effectiveLockLevel} · D+{daysSinceOverdue}
+                    {/* L0 은 아직 락 전 단계라 "L0 · D+0" 이 오히려 오해를 준다 */}
+                    {effectiveLockLevel === 0
+                      ? (paymentLock?.hasCard ? '결제 거절됨' : '카드 미등록')
+                      : `L${effectiveLockLevel} · D+${daysSinceOverdue}`}
                   </span>
                 </div>
                 <ul className="space-y-1 text-xs text-red-700">
@@ -208,21 +231,25 @@ export default function DashboardLayout({
                     </li>
                   ))}
                 </ul>
-                {daysUntilNextLevel !== null && daysUntilNextLevel > 0 && (
+                {/* 연체 시작일이 찍혀 있을 때만 카운트다운이 의미를 갖는다 —
+                    L0(거절 직후)에는 overdueSince 가 없을 수 있고, 그때 "1일 뒤 상승"은 거짓말이 된다. */}
+                {paymentLock?.overdueSince && daysUntilNextLevel !== null && daysUntilNextLevel > 0 && (
                   <p className="mt-2 text-[11px] font-medium text-red-600 border-t border-red-200 pt-2">
                     ⏰ <strong>{daysUntilNextLevel}일 뒤</strong> 다음 단계로 자동 상승합니다
                   </p>
                 )}
               </div>
 
-              {/* 금액 */}
-              {feePaymentBadge && (
+              {/* 금액 — 전월 뱃지가 없어도(묵은 미납) 총액으로 보여준다 */}
+              {(feePaymentBadge || (paymentLock?.unpaidTotal ?? 0) > 0) && (
                 <div className="rounded-xl bg-gray-50 p-4 text-center">
                   <p className="text-xs text-gray-500 mb-1">
-                    {feePaymentBadge.yearMonth?.replace('-', '년 ')}월 수수료
+                    {feePaymentBadge
+                      ? `${feePaymentBadge.yearMonth?.replace('-', '년 ')}월 수수료`
+                      : '미납 수수료 합계'}
                   </p>
                   <p className="text-2xl font-bold text-gray-900">
-                    {(feePaymentBadge.unpaidAmount ?? 0).toLocaleString()}원
+                    {(feePaymentBadge?.unpaidAmount ?? paymentLock?.unpaidTotal ?? 0).toLocaleString()}원
                   </p>
                   {deadlineText && (
                     <p className={`mt-1 text-xs font-medium ${isOverdue ? 'text-red-600' : 'text-amber-600'}`}>

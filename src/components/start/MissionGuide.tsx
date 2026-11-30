@@ -6,6 +6,7 @@ import type { RoadmapStep } from '@/lib/data/start-roadmap';
 import { getStepMockups, isShot } from '@/lib/data/start-mockups';
 import { COUPANG_CONNECTION_IP_TEXT, COUPANG_CONNECTION_URL } from '@/lib/data/coupang-connection';
 import StepMockup from './StepMockup';
+import JourneyHelp from './JourneyHelp';
 
 function CopyValue({ label, value }: { label: string; value: string }) {
   const [message, setMessage] = useState('');
@@ -27,7 +28,8 @@ export default function MissionGuide({ step, checkedItems, onCheck }: {
 }) {
   const [selected, setSelected] = useState(() => Math.max(0, step.subSteps.findIndex(s => !checkedItems[s.id])));
   const mission = step.subSteps[selected];
-  const workspaceUrl = step.id === 'act1-05-api' && selected < 7 ? 'https://wing.coupang.com' : mission.link?.label === '작업 화면 열기' ? mission.link.url : step.support.url;
+  const workspaceUrl = mission.workspace?.url ?? mission.link?.url ?? step.support.url;
+  const workspacePath = mission.workspace?.path ?? step.support.path;
   const subIds = step.subSteps.map(s => s.id);
   const screens = getStepMockups(step.id, step.subSteps).filter(s => isShot(s)
     ? s.hotspots.some(h => h.pin === mission.id)
@@ -41,13 +43,13 @@ export default function MissionGuide({ step, checkedItems, onCheck }: {
       <p className="mt-2">{step.support.prepare}</p>
       {step.support.trigger && <p className="mt-2 text-amber-200">{step.support.trigger}</p>}
       {step.support.prerequisite && <a className="mt-2 block text-blue-300 underline" href={`/start?stage=${step.support.prerequisite}`}>필요한 이전 단계 확인하기</a>}
-      <p className="mt-3 text-xs text-gray-400">로그인 후 이동할 메뉴: {step.support.path}</p>
+      <p className="mt-3 text-xs text-gray-400">이 미션의 이동 경로: {workspacePath}</p>
+      <p className="mt-1 text-xs text-gray-400">로그인이 필요하면 로그인 후 위 메뉴를 찾으세요. 외부 사이트는 해당 주문이나 상품이 자동 선택되지 않으므로 번호를 대조하세요.</p>
       <div className="mt-3 flex flex-wrap gap-3">
         <a data-workspace-link href={workspaceUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 font-bold text-white">실제 작업 화면 열기<ExternalLink size={14}/></a>
-        {workspaceUrl.startsWith('/megaload') && <a href="https://wing.coupang.com" target="_blank" rel="noopener noreferrer" className="py-2 text-blue-300 underline">메가로드 이용 권한이 없으면 쿠팡 윙에서 직접 처리</a>}
       </div>
-      {workspaceUrl.startsWith('/megaload') && <p className="mt-2 text-xs">메가로드는 로그인·계정 승인·이용 권한이 필요합니다. 윙을 이용할 때는 위 메뉴 중 윙 경로를 따르세요. 메가로드 카탈로그·자동 등록 기능은 윙에서 동일하게 제공되지 않습니다.</p>}
     </section>
+    <JourneyHelp stepId={step.id} act={step.act} />
     <div className="rounded-2xl border border-violet-400/25 bg-gradient-to-br from-violet-500/15 to-blue-500/5 p-4 sm:p-5">
       <div className="flex items-center justify-between gap-2 text-xs font-bold">
         <span className="flex items-center gap-2 text-violet-200"><Flag size={15} /> STAGE {String(step.number).padStart(2, '0')}</span>
@@ -99,7 +101,7 @@ export default function MissionGuide({ step, checkedItems, onCheck }: {
         <p className="mb-2 text-xs font-bold text-emerald-300">완료 체크</p>
         <label className="flex cursor-pointer items-start gap-3 text-sm leading-6 text-gray-200">
           <input type="checkbox" checked={done} onChange={() => onCheck(mission.id)} className="mt-1 h-4 w-4 shrink-0 accent-emerald-500" />
-          <span>실제 사이트에서 ‘{mission.label}’ 작업을 완료했습니다.</span>
+          <span>{mission.completionLabel ?? <>‘{mission.label}’ 내용을 실제 자료와 작업 결과로 확인했습니다.</>}</span>
         </label>
         <p className="mt-2 text-xs leading-5 text-gray-500">이 체크는 직접 기록하는 진행률입니다. 화면 예시를 보는 것만으로 신청·저장·API 연결이 실행되지는 않습니다.</p>
       </div>

@@ -28,7 +28,7 @@ export function getReviewedMockups(stepId: string, howto: StepHowto[]): MockupSc
   const screens: MockupScreen[] = howto.flatMap(mission => {
    const shots: MockupScreen[] = (originals[stepId] ?? []).filter(s => s.kind === 'shot').filter(s => s.kind === 'shot' && s.hotspots.some(h => h.pin === mission.id)).map(s => s.kind === 'shot' ? {...s, caption: mission.label + ' — 기존 화면 캡처입니다. 실제 메뉴가 다르면 안내 경로와 필드 이름을 기준으로 찾으세요.', hotspots: s.hotspots.filter(h => h.pin === mission.id).map(h => ({...h,label:mission.label}))} : s);
    return [...shots, {
-    tab: mission.label, chrome: 'browser', brand: '작업 설명도', url: mission.link?.url ?? support.url, path: support.path, accent: 'blue',
+    tab: mission.label, chrome: 'browser', brand: '작업 설명도', url: mission.workspace?.url ?? mission.link?.url ?? support.url, path: mission.workspace?.path ?? support.path, accent: 'blue',
     caption: '작업 설명용 예시입니다. 실제 사이트의 화면 배치와 다를 수 있습니다. 입력 예시는 실제 값으로 바꾸세요.',
     blocks: [
      {k:'heading',text:mission.label},
@@ -41,4 +41,3 @@ export function getReviewedMockups(stepId: string, howto: StepHowto[]): MockupSc
   });
   return screens;
 }
-

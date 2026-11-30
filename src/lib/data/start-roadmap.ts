@@ -34,6 +34,8 @@ export interface SubStep {
   tip?: string;
   warning?: string;
   link?: { url: string; label: string };
+  workspace?: { url: string; path: string };
+  completionLabel?: string;
   imagePlaceholder?: string;
 }
 
@@ -116,6 +118,8 @@ function toRoadmapStep(step: AcademyStep, index: number): RoadmapStep {
       tip: h.tip,
       warning: h.warning,
       link: h.link,
+      workspace: h.workspace,
+      completionLabel: h.completionLabel,
     })),
     academyHref: `/my/academy/${step.key}`,
     act: step.act,

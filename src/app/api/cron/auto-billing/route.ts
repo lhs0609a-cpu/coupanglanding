@@ -12,7 +12,8 @@ import {
   kstDateStr,
   kstNow,
 } from '@/lib/payments/billing-constants';
-import { isRetryable, failureLabel, isBillingKeyInvalid } from '@/lib/payments/failure-codes';
+import { isRetryable } from '@/lib/payments/failure-codes';
+import { handleChargeFailure, markOverdue } from '@/lib/payments/charge-failure';
 import { logSettlementError } from '@/lib/payments/settlement-errors';
 import { logSystemError } from '@/lib/utils/system-log';
 
@@ -491,53 +492,24 @@ async function processPtUser(
         });
       }
 
-      if (retryable) {
-        anyRetryScheduled = true;
-        // 재시도 예정 → 락 마킹 + retry_in_progress=true. overdue_since 는 오늘로 찍어
-        // MAX_RETRY_GRACE_DAYS 이내에서만 유예되도록 한다.
-        await markOverdue(serviceClient, ptUser.id, todayDateStr);
-        await serviceClient
-          .from('pt_users')
-          .update({ payment_retry_in_progress: true })
-          .eq('id', ptUser.id);
-
-        await createNotification(serviceClient, {
-          userId: ptUser.profile_id,
-          type: 'fee_payment',
-          title: '자동결제 일시 실패 — 내일 자동 재시도',
-          message: `${report.year_month} 수수료 자동결제가 일시적 사유(${failureLabel(code, errObj.message)})로 실패했습니다. 24시간 후 자동으로 재시도됩니다. (최대 3회)`,
-          link: '/my/report',
-        });
-      } else {
-        // 즉시 최종 실패 → 연체 마킹 + 카드 변경 안내
-        const marked = await markOverdue(serviceClient, ptUser.id, todayDateStr);
-        if (marked) markedOverdue = true;
-
-        // 빌링키 자체가 무효/만료: 카드를 DB에서 즉시 비활성화해 동일 카드로
-        // 반복 시도되는 것을 차단. 사용자에겐 "카드 재등록 필요" 강조 알림.
-        if (isBillingKeyInvalid(code)) {
-          await serviceClient
-            .from('billing_cards')
-            .update({ is_active: false, is_primary: false })
-            .eq('id', card.id);
-
-          await createNotification(serviceClient, {
-            userId: ptUser.profile_id,
-            type: 'fee_payment',
-            title: '등록된 카드의 빌링키가 만료되었습니다',
-            message: `${report.year_month} 수수료 자동결제가 실패했습니다. 사유: ${failureLabel(code, errObj.message)}. 등록된 카드를 더 이상 사용할 수 없어 자동으로 비활성화했습니다. 결제 설정에서 카드를 다시 등록해주세요.`,
-            link: '/my/settings',
-          });
-        } else {
-          await createNotification(serviceClient, {
-            userId: ptUser.profile_id,
-            type: 'fee_payment',
-            title: '자동결제 실패 — 카드 변경 필요',
-            message: `${report.year_month} 수수료 자동결제가 실패했습니다. 사유: ${failureLabel(code, errObj.message)}. 카드 자체 문제로 자동 재시도 대상이 아닙니다. 즉시 결제 카드를 변경해주세요.`,
-            link: '/my/settings',
-          });
-        }
-      }
+      // 연체 마킹 + 카드 비활성화 + 사용자 알림 — 관리자 즉시청구와 동일 처리를 공유한다.
+      //   (과거엔 이 블록이 auto-billing 안에만 인라인으로 있어, 즉시청구로 거절된 셀러는
+      //    알림도 연체 마킹도 못 받고 경고 모달조차 뜨지 않았다. charge-failure.ts 참고.)
+      const failRes = await handleChargeFailure(
+        serviceClient,
+        {
+          ptUserId: ptUser.id,
+          profileId: ptUser.profile_id,
+          cardId: card.id,
+          yearMonth: report.year_month,
+          todayDateStr,
+          source: 'auto',
+        },
+        code,
+        errObj.message,
+      );
+      if (failRes.retryScheduled) anyRetryScheduled = true;
+      if (failRes.markedOverdue) markedOverdue = true;
 
       failed++;
     }
@@ -566,19 +538,7 @@ async function processPtUser(
  * 이미 연체 중이면 기존 날짜를 보존(락 단계 카운트가 리셋되지 않도록).
  * 새로 마킹했으면 true.
  */
-async function markOverdue(
-  serviceClient: ServiceClient,
-  ptUserId: string,
-  todayDateStr: string,
-): Promise<boolean> {
-  const { data } = await serviceClient
-    .from('pt_users')
-    .update({ payment_overdue_since: todayDateStr })
-    .eq('id', ptUserId)
-    .is('payment_overdue_since', null)
-    .select('id');
-  return !!data && data.length > 0;
-}
+// markOverdue 는 charge-failure.ts 로 옮겼다 — 즉시청구 경로와 같은 함수를 써야 한다.
 
 async function notifyMissingCard(serviceClient: ServiceClient, profileId: string) {
   await createNotification(serviceClient, {

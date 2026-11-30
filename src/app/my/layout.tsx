@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server';
+import { createClient, createServiceClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 import MyLayoutClient from './layout-client';
 import { getReportTargetMonth, getSettlementDDay, getSettlementStatus, isEligibleForMonth } from '@/lib/utils/settlement';
@@ -33,6 +33,9 @@ export default async function MyLayout({ children }: { children: React.ReactNode
   let feePaymentBadge: { status: string; deadline: string | null; unpaidAmount: number; yearMonth: string } | undefined;
 
   let hasPaymentCards = false;
+  // 밀린 수수료 총액(월 무관) 과 "직전 결제가 거절됨" 여부 — 경고 모달 노출 판정용
+  let unpaidTotal = 0;
+  let chargeFailed = false;
 
   if (ptUser) {
     // fire-and-forget: 마지막 활동 시간 업데이트
@@ -79,6 +82,30 @@ export default async function MyLayout({ children }: { children: React.ReactNode
       };
     }
 
+    // 결제 실패 경고 모달용 신호 — 월 단위인 feePaymentBadge 와 달리 "밀린 전부"를 본다.
+    //   feePaymentBadge 는 targetMonth(전월) 리포트만 보므로 몇 달 묵은 미납은 못 잡는다.
+    //   (실측 2026-11-04: 6월분이 미납인 셀러에게 뱃지도 모달도 안 뜨고 있었다.)
+    //   ⚠ 서비스 클라이언트로 읽는다. payment_transactions 는 PT생 세션으로 읽은 전례가 없어
+    //     RLS 에 막히면 조용히 빈 결과가 되고, 그러면 chargeFailed 가 false 로 떨어져
+    //     "경고가 안 뜨는" 쪽으로 조용히 실패한다. 서버 컴포넌트이고 본인 pt_user_id 로
+    //     스코프를 고정하므로 키 노출도 타인 데이터 접근도 없다.
+    const svc = await createServiceClient();
+    const [{ data: unpaidRows }, { data: lastTx }] = await Promise.all([
+      svc.from('monthly_reports').select('total_with_vat')
+        .eq('pt_user_id', ptUserData.id)
+        .in('fee_payment_status', ['awaiting_payment', 'overdue', 'suspended']),
+      svc.from('payment_transactions').select('status')
+        .eq('pt_user_id', ptUserData.id)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    unpaidTotal = (unpaidRows || []).reduce((s, r) => s + (Number((r as { total_with_vat?: number }).total_with_vat) || 0), 0);
+    // 낼 돈이 있는데 (직전 결제가 거절됐거나 / 카드가 아예 없는) 경우만 경고한다.
+    //   아직 아무 시도도 안 한 정상 미납(마감 전)에는 띄우지 않는다 — 뱃지로 충분하다.
+    chargeFailed = unpaidTotal > 0
+      && ((lastTx as { status?: string } | null)?.status === 'failed' || !hasPaymentCards);
+
     isTrainer = !!trainer;
   }
 
@@ -108,6 +135,9 @@ export default async function MyLayout({ children }: { children: React.ReactNode
     overdueSince: (ptUserRow.payment_overdue_since as string | null) ?? null,
     hasCard: hasPaymentCards,
     exemptUntil,
+    // 관리자가 면제·결제제외 처리한 PT생에게 결제 경고를 띄우면 안 된다(뱃지도 같은 이유로 숨긴다).
+    chargeFailed: exemptActive ? false : chargeFailed,
+    unpaidTotal: exemptActive ? 0 : unpaidTotal,
   } : undefined;
 
   // 테스트 계정 또는 결제 제외 활성 → 수수료 뱃지도 숨김 (결제 팝업 억제)

@@ -203,6 +203,7 @@ function callCoupangApi(method, path, query, body, accessKey, secretKey, vendorI
         'Authorization': authorization,
         'Content-Type': 'application/json;charset=UTF-8',
         'X-Requested-By': vendorId || accessKey, // 쿠팡 API 필수 헤더
+        'X-MARKET': 'KR',
         'Accept-Encoding': 'gzip, deflate, br',  // 압축 응답 명시 수락 (해제 로직 추가됨)
       },
     };
@@ -539,7 +540,7 @@ const server = http.createServer(async (req, res) => {
       body || undefined,
       accessKey,
       secretKey,
-      vendorId,
+      vendorId || coupangUrl.searchParams.get('vendorId') || '',
     );
     const duration = Date.now() - startTime;
 

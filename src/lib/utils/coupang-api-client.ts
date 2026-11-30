@@ -105,6 +105,7 @@ async function callCoupangApi(
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json;charset=UTF-8',
+    'X-MARKET': 'KR',
   };
 
   if (useProxy) {
@@ -1505,11 +1506,13 @@ async function testApiCall(
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json;charset=UTF-8',
+    'X-MARKET': 'KR',
   };
 
   if (isProxy) {
     headers['X-Coupang-Access-Key'] = credentials.accessKey;
     headers['X-Coupang-Secret-Key'] = credentials.secretKey;
+    headers['X-Coupang-Vendor-Id'] = credentials.vendorId;
     if (PROXY_SECRET) headers['X-Proxy-Secret'] = PROXY_SECRET;
   } else {
     const datetime = formatSignedDate();

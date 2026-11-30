@@ -5,7 +5,8 @@ import { TossPaymentsAPI, generateOrderId } from '@/lib/payments/toss-client';
 import { calculateFeePenalty, getFeePaymentDDay } from '@/lib/utils/fee-penalty';
 import { createNotification } from '@/lib/utils/notifications';
 import { completeSettlement } from '@/lib/payments/complete-settlement';
-import { isRetryable, failureLabel, isBillingKeyInvalid } from '@/lib/payments/failure-codes';
+import { isRetryable, failureLabel } from '@/lib/payments/failure-codes';
+import { handleChargeFailure } from '@/lib/payments/charge-failure';
 import { logSettlementError } from '@/lib/payments/settlement-errors';
 import { PAYMENT_RETRY_INTERVAL_HOURS, kstDateStr } from '@/lib/payments/billing-constants';
 import { logSystemError } from '@/lib/utils/system-log';
@@ -422,12 +423,22 @@ export async function POST() {
             })
             .eq('id', tx.id);
 
-          if (isBillingKeyInvalid(code)) {
-            await serviceClient
-              .from('billing_cards')
-              .update({ is_active: false, is_primary: false })
-              .eq('id', card.id);
-          }
+          // 연체 마킹 + 카드 비활성화 + 사용자 알림 — auto-billing 과 같은 처리를 공유한다.
+          //   ⚠ 과거엔 이 경로에 후처리가 통째로 없어서, 관리자 즉시청구로 거절된 셀러는
+          //     알림도 못 받고 payment_overdue_since 도 안 찍혀 경고 모달조차 뜨지 않았다.
+          await handleChargeFailure(
+            serviceClient,
+            {
+              ptUserId: report.pt_user_id,
+              profileId: ptInfo.profile_id,
+              cardId: card.id,
+              yearMonth: report.year_month,
+              todayDateStr,
+              source: 'admin',
+            },
+            code,
+            errObj.message,
+          );
 
           failures.push({
             ptUserId: report.pt_user_id,

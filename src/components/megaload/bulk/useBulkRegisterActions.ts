@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { pickAndScanFolder, uploadScannedImages, uploadSingleImage, compressImage, rescanMainImages, ImageUploadError, type ScannedImageFile } from '@/lib/megaload/services/client-folder-scanner';
+import { pickAndScanFolder, uploadScannedImages, uploadSingleImage, compressImage, rescanMainImages, isEligibleMainImage, ImageUploadError, type ScannedImageFile } from '@/lib/megaload/services/client-folder-scanner';
 import { validateProductLocal } from '@/lib/megaload/services/product-validator';
 import type {
   EditableProduct, PriceBracket, ShippingPlace, ReturnCenter,
@@ -2641,6 +2641,12 @@ export function useBulkRegisterActions() {
           if (idx >= allTasks.length) return;
           const task = allTasks[idx];
           try {
+            if (task.kind === 'main' && !await isEligibleMainImage(task.img)) {
+              console.info(`[preupload] 대표이미지 500×500 미만 또는 판독 불가 제외: ${task.img.name}`);
+              completed++;
+              updateProgress();
+              continue;
+            }
             const file = await task.img.handle.getFile();
             const brand = preventionConfig.enabled ? preventionConfig.sellerBrand : undefined;
             // dedup 키: 파일 식별자 + 워터마크 brand (brand 가 다르면 결과물도 다름)
@@ -3855,20 +3861,25 @@ export function useBulkRegisterActions() {
             if (cached.mainImageUrls.length !== mainUrls.length) {
               console.info(`[auto-exclude] ${p.productCode}: 대표이미지 ${cached.mainImageUrls.length - mainUrls.length}장 제외 (자동/수동/실패 합산, 등록 시점)`);
             }
-            // 안전망: 제외/실패로 0장이 되면 대표 1장 강제 보존 (메인 0장 등록 방지).
-            // 자동 제외분 우선 복원(수동 제외 의도 존중), 없으면 첫 유효 URL.
+            // 자동 제외 후보만 복원한다. 크기 미달 후보는 아래 실제 파일 검사에서 제외한다.
             if (mainUrls.length === 0 && cached.mainImageUrls.some(Boolean)) {
               const len = Math.min(p.scannedMainImages?.length ?? 0, cached.mainImageUrls.length);
               let reviveIdx = -1;
               for (let i = 0; i < len; i++) {
-                if (cached.mainImageUrls[i] && p.scannedMainImages![i]?.autoExcludeDetail !== 'manual') { reviveIdx = i; break; }
+                if (cached.mainImageUrls[i] && p.scannedMainImages![i]?.autoExcludeDetail !== 'manual'
+                  && await isEligibleMainImage(p.scannedMainImages![i])) { reviveIdx = i; break; }
               }
-              if (reviveIdx === -1) reviveIdx = cached.mainImageUrls.findIndex(Boolean);
               if (reviveIdx >= 0) {
                 mainUrls = [cached.mainImageUrls[reviveIdx]];
                 console.warn(`[auto-exclude] ${p.productCode}: 전 대표이미지 제외/실패 → 1장 강제 보존 (#${reviveIdx})`);
               }
             }
+            // 이전 실행에서 캐시된 작은 원본 URL도 등록에 사용하지 않는다.
+            mainUrls = (await Promise.all(mainUrls.map(async url => {
+              const idx = cached.mainImageUrls.indexOf(url);
+              const img = p.scannedMainImages?.[idx];
+              return img && await isEligibleMainImage(img) ? url : '';
+            }))).filter(Boolean);
             // filter(Boolean): 사전업로드 실패로 생긴 빈 슬롯 제거 (drop 후 길이 0이면 핸들 폴백 시도)
             const cachedDetail = cached.detailImageUrls?.length
               ? filterImagesByOrder(cached.detailImageUrls, p.editedDetailImageOrder).filter(Boolean)
@@ -3909,14 +3920,17 @@ export function useBulkRegisterActions() {
             if (filteredMain.length !== p.scannedMainImages!.length) {
               console.info(`[auto-exclude] ${p.productCode}: 대표이미지 ${p.scannedMainImages!.length - filteredMain.length}장 자동 제외 (직접 업로드 경로)`);
             }
-            // 안전망: 제외로 0장이 되면 대표 1장 강제 보존 (쿠팡은 이미지 0장 등록 불가).
-            // 자동 제외분 우선 복원(수동 제외 의도는 최대한 존중), 전부 수동이면 첫 장.
+            // 자동 제외 후보 중 크기 기준을 통과한 이미지만 복원한다.
             if (filteredMain.length === 0 && p.scannedMainImages!.length > 0) {
-              const revive = p.scannedMainImages!.find(img => img.autoExcludeDetail !== 'manual')
-                ?? p.scannedMainImages![0];
-              filteredMain = [revive];
-              console.warn(`[auto-exclude] ${p.productCode}: 전 대표이미지 제외 → 1장 강제 보존 (${revive.name})`);
+              for (const img of p.scannedMainImages!) {
+                if (img.autoExcludeDetail !== 'manual' && await isEligibleMainImage(img)) {
+                  filteredMain = [img];
+                  break;
+                }
+              }
             }
+            filteredMain = (await Promise.all(filteredMain.map(async img =>
+              await isEligibleMainImage(img) ? img : null))).filter((img): img is ScannedImageFile => img !== null);
             const mainUrls = await uploadScannedImages(filteredMain, 10, wmBrand);
             const detailUrls = detailHandlesLost ? [] : await uploadScannedImages(filteredDetail, 10, wmBrand);
             const reviewUrls = reviewHandlesLost ? [] : (includeReviewImages ? await uploadScannedImages(filteredReview, 10, wmBrand) : []);

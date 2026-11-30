@@ -58,6 +58,7 @@ export const ACT2_STEPS: AcademyStep[] = [
     howto: [
   {
     "id": "ld-1",
+    "workspace": { "url": "/megaload/sourcing/naver", "path": "소싱 → 네이버 카탈로그 → 상세 확보 상품 선택" },
     "label": "카탈로그에서 \"상세 확보\" 상품을 5개 체크한다",
     "description": "체크박스는 카드 사진 왼쪽 위에 있습니다.",
     "link": {
@@ -67,6 +68,7 @@ export const ACT2_STEPS: AcademyStep[] = [
   },
   {
     "id": "ld-2",
+    "workspace": { "url": "/megaload/sourcing/naver", "path": "카탈로그에서 상품 선택 → 직접 검수해서 등록 → 대량 등록 화면으로 이동" },
     "label": "파란 카드 \"직접 검수해서 등록\"을 누른다",
     "description": "고르면 위쪽에 등록 카드가 두 장 나옵니다. 빨간 카드(올인원 등록)는 상세페이지까지 자동으로 만들어주지만 도우미 앱을 깔아야 합니다.",
     "tip": "파란 카드는 설치가 0입니다. 처음에는 이쪽으로 가세요.",
@@ -764,6 +766,7 @@ export const ACT2_STEPS: AcademyStep[] = [
   },
   {
     "id": "rg-4",
+    "workspace": { "url": "https://wing.coupang.com", "path": "윙 → 상품관리 → 상품 조회/수정 → 메가로드 결과의 상품번호 검색" },
     "label": "상품별 접수 결과와 상품번호를 확인한다",
     "description": "메가로드 결과와 윙 상품 목록을 대조합니다. 오류 코드를 그대로 읽고 인증·카테고리·필수값·이미지 등 해당 원인을 수정합니다. 모든 API 오류를 브랜드 문제로 해석하지 않습니다.",
     "link": {

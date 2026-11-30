@@ -33,6 +33,18 @@ export interface ScannedImageFile {
   promotedFromReview?: number;
 }
 
+/** 대표이미지는 원본의 가로와 세로가 각각 500px 이상이어야 한다. */
+export async function isEligibleMainImage(image: ScannedImageFile): Promise<boolean> {
+  try {
+    const bitmap = await createImageBitmap(await image.handle.getFile());
+    const eligible = bitmap.width >= 500 && bitmap.height >= 500;
+    bitmap.close();
+    return eligible;
+  } catch {
+    return false;
+  }
+}
+
 export interface ScannedProduct {
   productCode: string;
   folderName: string;

@@ -23,6 +23,16 @@ import { detectImageFormat, getImageDimensions } from '@/lib/megaload/services/i
 import { sweepLiveProductIds, markGoneProducts } from '@/lib/megaload/services/coupang-liveness';
 import { randomUUID } from 'crypto';
 
+async function isEligibleLocalMainImage(filePath: string): Promise<boolean> {
+  try {
+    const sharp = (await import('sharp')).default;
+    const meta = await sharp(filePath).metadata();
+    return (meta.width ?? 0) >= 500 && (meta.height ?? 0) >= 500;
+  } catch {
+    return false;
+  }
+}
+
 /** 중복 검사용 장부 한 줄 — productCode(=네이버 상품번호)와 쿠팡 채널상품번호를 함께 본다. */
 interface LedgerProductRow {
   id: string;
@@ -60,7 +70,7 @@ function isNonProductImage(url: string): boolean {
 /**
  * 서버사이드 이미지 규격 게이트 — 쿠팡 전송 전 최종 방어
  * 쿠팡: 최소 500×500, 최대 5000×5000, 최대 10MB
- * 규격 밖이면 jimp로 리사이징 + 재업로드, 규격 내면 원본 URL 반환
+ * 500×500 미만은 제외하고, 최대 크기/용량 초과는 리사이징 후 재업로드한다.
  */
 import { parseCoupangDetectedBrand, stripBrandFromPayload } from '@/lib/megaload/services/coupang-brand-rename';
 
@@ -80,7 +90,7 @@ async function ensureImageSpec(
 
   try {
     const res = await fetch(url);
-    if (!res.ok) return url;
+    if (!res.ok) return '';
     const buffer = Buffer.from(await res.arrayBuffer());
 
     const format = detectImageFormat(buffer);
@@ -88,6 +98,10 @@ async function ensureImageSpec(
 
     const dimUnknown = dims.width === 0 || dims.height === 0;
     const needsUpscale = !dimUnknown && (dims.width < 500 || dims.height < 500);
+    if (needsUpscale) {
+      console.info(`[ensureImageSpec] 500×500 미만 대표이미지 제외: ${dims.width}×${dims.height}`);
+      return '';
+    }
     const needsDownscale = dims.width > 5000 || dims.height > 5000;
     const needsCompress = buffer.length > 10 * 1024 * 1024;
 
@@ -100,8 +114,8 @@ async function ensureImageSpec(
     try {
       Jimp = (await import('jimp')).default || (await import('jimp'));
     } catch {
-      console.warn('[ensureImageSpec] jimp 미설치 — 원본 반환');
-      return url;
+      console.warn('[ensureImageSpec] jimp 미설치 — 규격 미확인 대표이미지 제외');
+      return '';
     }
 
     let image = await Jimp.read(buffer);
@@ -109,10 +123,11 @@ async function ensureImageSpec(
     const jH: number = image.getHeight?.() ?? image.bitmap?.height ?? 0;
     const w = dims.width || jW;
     const h = dims.height || jH;
+    if (w <= 0 || h <= 0) return '';
 
     if (w > 0 && h > 0 && (w < 500 || h < 500)) {
-      const scale = Math.max(800 / w, 800 / h);
-      image = image.resize(Math.round(w * scale), Math.round(h * scale));
+      console.info(`[ensureImageSpec] 500×500 미만 대표이미지 제외: ${w}×${h}`);
+      return '';
     } else if (w > 5000 || h > 5000) {
       const scale = Math.min(4500 / w, 4500 / h);
       image = image.resize(Math.round(w * scale), Math.round(h * scale));
@@ -145,9 +160,43 @@ async function ensureImageSpec(
     console.log(`[ensureImageSpec] 리사이징: ${w}×${h} → 규격 내 (${pub.publicUrl})`);
     return pub.publicUrl;
   } catch (err) {
-    console.warn(`[ensureImageSpec] 실패 — 원본 반환:`, err instanceof Error ? err.message : err);
-    return url;
+    console.warn(`[ensureImageSpec] 실패 — 규격 미확인 대표이미지 제외:`, err instanceof Error ? err.message : err);
+    return '';
   }
+}
+
+/**
+ * 선택한 대표이미지가 전부 500×500 미만으로 빠졌을 때, 같은 상품의 다른 사진 중
+ * 가로·세로 500px 이상인 것을 대표이미지로 자동 지정한다.
+ * 상세페이지 통이미지처럼 길쭉한 것은 대표로 부적합하므로 가로:세로 2.5배 이내만 고른다.
+ * self-CDN URL 도 원본 크기가 작을 수 있어 여기서는 항상 실제 크기를 확인한다.
+ */
+async function pickFallbackMainImages(
+  candidates: string[],
+  megaloadUserId: string,
+  serviceClient: Parameters<typeof ensureImageSpec>[2],
+  limit = 1,
+): Promise<string[]> {
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  for (const url of candidates.slice(0, 30)) {
+    if (picked.length >= limit) break;
+    if (!url || seen.has(url) || url.startsWith('preflight-placeholder://')) continue;
+    seen.add(url);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const buffer = Buffer.from(await res.arrayBuffer());
+      const dims = getImageDimensions(buffer, detectImageFormat(buffer));
+      if (dims.width < 500 || dims.height < 500) continue;
+      if (Math.max(dims.width, dims.height) / Math.min(dims.width, dims.height) > 2.5) continue;
+      const ok = await ensureImageSpec(url, megaloadUserId, serviceClient);
+      if (ok) picked.push(ok);
+    } catch {
+      // 다음 후보로
+    }
+  }
+  return picked;
 }
 
 /** mainImageUrls 전체를 병렬 검증+리사이징 */
@@ -648,13 +697,18 @@ export async function POST(req: NextRequest) {
         }
       } else {
         const reviewPaths = includeReviewImages ? product.reviewImages : [];
-        const allPaths = [...product.mainImages, ...product.detailImages, ...reviewPaths, ...product.infoImages];
+        const eligibleMainPaths = (await Promise.all(product.mainImages.map(async filePath =>
+          await isEligibleLocalMainImage(filePath) ? filePath : null))).filter((filePath): filePath is string => filePath !== null);
+        if (eligibleMainPaths.length !== product.mainImages.length) {
+          console.info(`[batch] ${product.productCode}: 500×500 미만/판독 불가 대표이미지 ${product.mainImages.length - eligibleMainPaths.length}장 제외`);
+        }
+        const allPaths = [...eligibleMainPaths, ...product.detailImages, ...reviewPaths, ...product.infoImages];
 
         const allUrls = await uploadLocalImagesParallel(allPaths, shUserId, 20, true, sellerBrand || undefined);
 
         let offset = 0;
-        mainImageUrls = allUrls.slice(offset, offset + product.mainImages.length).filter(Boolean);
-        offset += product.mainImages.length;
+        mainImageUrls = allUrls.slice(offset, offset + eligibleMainPaths.length).filter(Boolean);
+        offset += eligibleMainPaths.length;
         detailImageUrls = allUrls.slice(offset, offset + product.detailImages.length).filter(Boolean);
         offset += product.detailImages.length;
         reviewImageUrls = allUrls.slice(offset, offset + reviewPaths.length).filter(Boolean);
@@ -673,15 +727,28 @@ export async function POST(req: NextRequest) {
       mainImageUrls = await ensureAllImageSpecs(mainImageUrls, shUserId, serviceClient);
       mainImageUrls = mainImageUrls.filter(Boolean);
 
+      // 선택한 대표이미지가 전부 500×500 미만이면 다른 사진(리뷰→상세→기타) 중 규격에 맞는 것으로 자동 대체
+      if (mainImageUrls.length === 0) {
+        const fallback = await pickFallbackMainImages(
+          [...reviewImageUrls, ...detailImageUrls, ...infoImageUrls, ...descriptionImageUrls],
+          shUserId, serviceClient,
+        );
+        if (fallback.length > 0) {
+          console.info(`[batch] ${product.productCode}: 대표이미지 전부 500px 미만 → 다른 사진으로 자동 지정 (${fallback.length}장)`);
+          mainImageUrls = fallback;
+          brandWarning = brandWarning ?? '선택한 대표이미지가 500px 미만이라 다른 사진으로 자동 지정했습니다 — 등록 후 대표이미지 확인 권장';
+        }
+      }
+
       console.log(`[batch] ${product.productCode} 이미지 URL: main=${mainImageUrls.length}, detail=${detailImageUrls.length}, review=${reviewImageUrls.length}, info=${infoImageUrls.length}, preUploaded=${!!product.preUploadedUrls}`);
 
       // 대표이미지 최소 1장 필요
       if (mainImageUrls.length === 0) {
-        const error = '대표이미지 업로드 실패 — 최소 1장 필요';
+        const error = '등록 가능한 대표이미지가 없습니다 — 가로·세로 각각 500px 이상인 사진이 최소 1장 필요합니다.';
         return {
           uid: product.uid, productCode: product.productCode, name: product.name,
           success: false, error, duration: Date.now() - productStart,
-          detailedError: { message: error, category: 'image', field: 'images', step: '이미지 업로드', suggestion: '이미지 파일을 확인해주세요. 대표이미지가 최소 1장 필요합니다.' },
+          detailedError: { message: error, category: 'image', field: 'images', step: '이미지 업로드', suggestion: '선택한 사진과 상세·리뷰 사진 모두 500px 미만입니다. 가로·세로 500px 이상인 사진을 폴더에 추가해주세요.' },
         };
       }
 
