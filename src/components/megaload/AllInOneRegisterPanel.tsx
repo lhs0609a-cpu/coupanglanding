@@ -2821,6 +2821,146 @@ export default function AllInOneRegisterPanel() {
       const { jobId } = initData;
       const categoryMeta: Record<string, { noticeMeta: unknown[]; attributeMeta: unknown[] }> = initData.categoryMeta || {};
 
+      // ── 상품 준비(이미지 업로드 + 페이로드) ───────────────────────────────
+      //   속도: ① 상품 여러 개를 동시에 준비(PREP_CONCURRENCY) ② 한 상품의 대표·리뷰·정보 업로드도 동시
+      //         ③ 서버가 이번 배치를 쿠팡에 올리는 동안 **다음 배치 업로드를 미리** 돌린다.
+      //   예전엔 10개를 한 개씩, 이미지 묶음도 하나씩 차례로 올린 뒤에야 서버로 보냈다 — 대부분 대기였다.
+      const PREP_CONCURRENCY = 4;
+      const prepareOne = async (r: Row): Promise<Record<string, unknown>> => {
+        const g = r.gen!;
+        const e = r.edit;
+        const catCode = e.categoryCode ? String(e.categoryCode) : '';
+        const meta = (catCode && categoryMeta[catCode]) || { noticeMeta: [], attributeMeta: [] };
+        // 사용자가 카드에서 수정한 판매가 사용(미입력 시 워커값 폴백). 정가는 판매가×1.5(할인 배지용).
+        const effSelling = e.sellingPrice ?? g.sellingPrice ?? 0;
+        const effOriginal = effSelling > 0 ? Math.ceil((effSelling * 1.5) / 100) * 100 : undefined;
+        const dispName = e.displayName.trim() || g.displayName || g.originalName;
+        // 편집한 서술형 옵션 → 태그로 안전 반영(가격·재고 판매변형 optionVariants 로는 보내지 않음).
+        const optionTags = e.options
+          .map((o) => `${o.name} ${o.value}${o.unit || ''}`.trim())
+          .filter(Boolean);
+        // 사용자가 확정/수정한 옵션값을 실제 등록에 반영(옵션명→값). 서버(preflight)가 추출값 대신 이걸 쓴다.
+        //   자동추출과 같은 값은 굳이 안 보내고(서버가 단위까지 정확), 사용자가 바꾼/직접입력한 것만 override.
+        const optPrev = optionPreviews.get(r.uid);
+        const prevByName = new Map((optPrev?.buyOptions || []).map((o) => [o.name, optDisplay(o)]));
+        // 원본 옵션명에서 채운 값도 서버는 모른다(상품명만 다시 본다) — 직접입력처럼 반드시 보낸다.
+        const needsSet = new Set([...(optPrev?.needsInput || []), ...(optPrev?.sourceFilled || [])]);
+        const buyOptionValuesOverride: Record<string, string> = {};
+        for (const o of e.options) {
+          const cur = optDisplay(o);
+          if (!cur || !o.name) continue;
+          if (needsSet.has(o.name) || (prevByName.has(o.name) && prevByName.get(o.name) !== cur)) {
+            buyOptionValuesOverride[o.name] = cur;
+          }
+        }
+        const wm = sellerBrandRef.current;
+        // ── 상품 갤러리(대표 1 + 서브 최대 9) 구성 ──────────────────────────────
+        // 쿠팡은 이미지 배열을 10장까지 받는다(0번=REPRESENTATION, 나머지=DETAIL).
+        // 서브이미지는 상품 노출·전환에 쓰이므로 채울수록 유리하다.
+        //
+        // ⚠️ 예전 동작: 대표로 **누끼 가공본이나 리뷰컷을 고르면 그 1장만** 올렸다.
+        //    대표컷 지재권 정책이 들어가면서 공산품=누끼, 과일=리뷰컷이 기본 대표가 됐고,
+        //    그 결과 거의 모든 상품이 이미지 1장으로 등록됐다(실측). 화면은 "대표 외 후보는
+        //    서브이미지로 등록됩니다" 라고 안내하고 있어 표시와 실제가 어긋나 있었다.
+        //
+        // 지금: **서브 9장을 리뷰 실사로 채운다**(사용자 확정 2026-07-31).
+        //    ① 리뷰 실사    — 구매자 촬영. 업체 상업컷 대비 지재권 위험이 가장 낮다
+        //    ② 누끼 가공본  — 리뷰컷이 9장에 못 미칠 때 보충(우리 산출물이라 안전)
+        //    ③ 업체 원본    — 위 둘로도 못 채울 때만 마지막 보충(빈 슬롯보다는 낫다)
+        //
+        // ⚠️ 서브 9장을 **r.reviewImages(리뷰 풀) 에서 직접** 끌어오던 게 버그였다(실측 2026-08-05).
+        //    리뷰 풀은 "상세 본문 교차용" 이라 카드 대표컷 후보와 다른 목록이다. 사용자가 후보에서
+        //    ×(=툴팁 "서브이미지에서 제외")로 리뷰컷을 다 빼도 리뷰 풀은 그대로였고, 결국 대표1+후보1만
+        //    남긴 상품이 쿠팡엔 추가이미지 6장으로 올라갔다.
+        //    → 갤러리는 **카드에 보이는 r.mainImages 가 유일한 출처**다.
+        //      대표 외에 남긴 후보는 전부 서브로 올라가고, 뺀 건 안 올라간다. 순서도 카드 순서 그대로.
+        //    ①②③ 우선순위는 이제 **후보가 10장을 넘어 잘라내야 할 때만** 쓴다(뭘 살릴지의 기준).
+        //    쿠팡 10장 한도라 그 이상은 물리적으로 못 올린다 — 카드 버튼의 "서브 N장"이 실제 장수다.
+        //    ★ 사용자가 카드에서 고른 것이 있으면 **그게 곧 갤러리**다(pickedMainNames).
+        //      아무것도 안 골랐으면 예전과 같은 자동 기본값(대표 + 추천 상위 9장)이 나온다 —
+        //      화면·등록이 같은 함수를 보므로 "카드엔 6장인데 8장이 올라갔다" 가 생기지 않는다.
+        const galleryNames = pickedMainNames(r);
+        const mainByName = new Map(r.mainImages.map((m) => [m.name, m]));
+        const mainOrdered = galleryNames
+          .map((n) => mainByName.get(n))
+          .filter((x): x is ScannedImageFile => !!x);
+        const eligibleMain = (await Promise.all(mainOrdered.map(async img =>
+          await isEligibleMainImage(img) ? img : null))).filter((img): img is ScannedImageFile => img !== null);
+        // 대표·리뷰·정보 이미지를 **동시에** 올린다(예전엔 셋을 차례로 기다렸다). 전역 업로드 한도가 따로 있어 과부하는 없다.
+        const [mainUp, reviewUp, infoUp] = await Promise.all([
+          uploadScannedImages(eligibleMain, GALLERY_MAX, wm),
+          // 카드에서 뺀 리뷰컷은 올리지 않는다(r.reviewImages = 편집 반영본).
+          uploadScannedImages(r.reviewImages || [], 10, wm),
+          uploadScannedImages(r.scanned.infoImages || [], 10, wm),
+        ]);
+        const mainUrls = mainUp.filter(Boolean);
+        // 본문 교차 이미지는 리뷰컷만(detailUrls 비움).
+        // ⚠️ 소싱처 상세컷("상품 상세정보" 섹션)은 **쓰지 않는다**(사용자 확정) — 멤버십·적립 배너가
+        //    섞여 들어오는 데다, 상품 정보는 아래 product_info(상품정보제공고시)로 충분하다.
+        //    업로드 자체를 안 하므로 스토리지·전송 비용과 등록 시간도 함께 줄어든다.
+        const detailUrls: string[] = [];
+        const reviewUrls = reviewUp.filter(Boolean);
+        const infoUrls = infoUp.filter(Boolean);
+
+        const pj = r.scanned.productJson || {};
+        const baseTags = Array.isArray(pj.tags) ? (pj.tags as string[]) : (g.keywords || []);
+        const product: Record<string, unknown> = {
+          uid: r.uid,
+          productCode: r.productCode,
+          folderPath: r.folderPath,
+          name: dispName,
+          sourceName: g.originalName,
+          sourceUrl: g.sourceUrl || r.scanned.sourceUrl,
+          brand: (typeof pj.brand === 'string' ? pj.brand : '') || '',
+          sellingPrice: effSelling,
+          originalPrice: effOriginal,
+          sourcePrice: g.sourcePrice ?? (typeof pj.price === 'number' ? pj.price : 0),
+          categoryCode: catCode,
+          categoryPath: e.categoryPath || '',
+          // KC 등 원본 인증 — 서버가 카테고리 메타로 grounding 해 등록 payload 에 반영(전기제품 등록가능)
+          sourceCertifications: (Array.isArray(g.sourceCertifications) && g.sourceCertifications.length)
+            ? g.sourceCertifications
+            : (Array.isArray(pj.certifications) ? (pj.certifications as unknown[]) : undefined),
+          tags: [...new Set([...baseTags, ...optionTags])].slice(0, 20),
+          // 카드에 보이는 그 태그를 그대로 넘긴다(연관검색어 포함, 20칸). 서버가 같은 빌더로
+          // 한 번 더 거르지만 1순위 후보라 순서·내용이 유지된다 — 화면과 등록이 어긋나지 않는다.
+          searchTagsOverride: tagsOf(r),
+          description: e.detail || '',
+          mainImages: [], detailImages: [], reviewImages: [], infoImages: [],
+          noticeMeta: meta.noticeMeta, attributeMeta: meta.attributeMeta,
+          // 사용자 수정값을 그대로 사용(서버 재생성 방지)
+          aiDisplayName: dispName || undefined,
+          descriptionOverride: e.detail || undefined,
+          // 사용자가 확정/직접입력한 옵션값 → 서버가 추출값 대신 사용(빈 객체면 전송 안 함)
+          buyOptionValuesOverride: Object.keys(buyOptionValuesOverride).length ? buyOptionValuesOverride : undefined,
+          // 사용자가 트리/드롭다운에서 고른 쿠팡 속성값(빈 값 제외) — 서버가 자동채움값 대신 사용.
+          attributeValuesOverride: (() => {
+            const av = Object.fromEntries(Object.entries(e.attributeValues).filter(([, v]) => v && v.trim()));
+            return Object.keys(av).length ? av : undefined;
+          })(),
+          // "상품 상세정보"(원본 설명 텍스트·상세컷) 섹션은 쓰지 않는다 — sourceDescription 도 보내지 않는다.
+          preUploadedUrls: {
+            mainImageUrls: mainUrls,
+            detailImageUrls: detailUrls,
+            reviewImageUrls: reviewUrls,
+            infoImageUrls: infoUrls,
+          },
+        };
+        // 이미지 업로드가 등록 시간의 대부분이다 — 상품 한 건이 준비될 때마다 눈금을 올려
+        // 배치(10개)가 끝날 때까지 막대가 멈춰 보이지 않게 한다.
+        setProgress((p) => ({ ...p, prepared: p.prepared + 1 }));
+        return product;
+      };
+      const prepareBatch = async (list: Row[]): Promise<Record<string, unknown>[]> => {
+        const out: Record<string, unknown>[] = new Array(list.length);
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(PREP_CONCURRENCY, list.length) }, async () => {
+          while (next < list.length) { const i = next++; out[i] = await prepareOne(list[i]); }
+        }));
+        return out;
+      };
+      let nextPrep: Promise<Record<string, unknown>[]> | null = null;
+
       // 2) 배치 분할 + 순차 등록
       let doneCount = 0;
       for (let b = 0; b < targets.length; b += BATCH_SIZE) {
@@ -2829,124 +2969,15 @@ export default function AllInOneRegisterPanel() {
         setRows((prev) => prev.map((r) => (batchUids.has(r.uid) ? { ...r, status: 'registering' as RowStatus } : r)));
         setProgress((p) => ({ ...p, prepared: 0 }));   // 새 배치 시작 — 준비 눈금 리셋
 
-        const products: Record<string, unknown>[] = [];
-        for (const r of batch) {
-          const g = r.gen!;
-          const e = r.edit;
-          const catCode = e.categoryCode ? String(e.categoryCode) : '';
-          const meta = (catCode && categoryMeta[catCode]) || { noticeMeta: [], attributeMeta: [] };
-          // 사용자가 카드에서 수정한 판매가 사용(미입력 시 워커값 폴백). 정가는 판매가×1.5(할인 배지용).
-          const effSelling = e.sellingPrice ?? g.sellingPrice ?? 0;
-          const effOriginal = effSelling > 0 ? Math.ceil((effSelling * 1.5) / 100) * 100 : undefined;
-          const dispName = e.displayName.trim() || g.displayName || g.originalName;
-          // 편집한 서술형 옵션 → 태그로 안전 반영(가격·재고 판매변형 optionVariants 로는 보내지 않음).
-          const optionTags = e.options
-            .map((o) => `${o.name} ${o.value}${o.unit || ''}`.trim())
-            .filter(Boolean);
-          // 사용자가 확정/수정한 옵션값을 실제 등록에 반영(옵션명→값). 서버(preflight)가 추출값 대신 이걸 쓴다.
-          //   자동추출과 같은 값은 굳이 안 보내고(서버가 단위까지 정확), 사용자가 바꾼/직접입력한 것만 override.
-          const optPrev = optionPreviews.get(r.uid);
-          const prevByName = new Map((optPrev?.buyOptions || []).map((o) => [o.name, optDisplay(o)]));
-          // 원본 옵션명에서 채운 값도 서버는 모른다(상품명만 다시 본다) — 직접입력처럼 반드시 보낸다.
-          const needsSet = new Set([...(optPrev?.needsInput || []), ...(optPrev?.sourceFilled || [])]);
-          const buyOptionValuesOverride: Record<string, string> = {};
-          for (const o of e.options) {
-            const cur = optDisplay(o);
-            if (!cur || !o.name) continue;
-            if (needsSet.has(o.name) || (prevByName.has(o.name) && prevByName.get(o.name) !== cur)) {
-              buyOptionValuesOverride[o.name] = cur;
-            }
-          }
-          const wm = sellerBrandRef.current;
-          // ── 상품 갤러리(대표 1 + 서브 최대 9) 구성 ──────────────────────────────
-          // 쿠팡은 이미지 배열을 10장까지 받는다(0번=REPRESENTATION, 나머지=DETAIL).
-          // 서브이미지는 상품 노출·전환에 쓰이므로 채울수록 유리하다.
-          //
-          // ⚠️ 예전 동작: 대표로 **누끼 가공본이나 리뷰컷을 고르면 그 1장만** 올렸다.
-          //    대표컷 지재권 정책이 들어가면서 공산품=누끼, 과일=리뷰컷이 기본 대표가 됐고,
-          //    그 결과 거의 모든 상품이 이미지 1장으로 등록됐다(실측). 화면은 "대표 외 후보는
-          //    서브이미지로 등록됩니다" 라고 안내하고 있어 표시와 실제가 어긋나 있었다.
-          //
-          // 지금: **서브 9장을 리뷰 실사로 채운다**(사용자 확정 2026-07-31).
-          //    ① 리뷰 실사    — 구매자 촬영. 업체 상업컷 대비 지재권 위험이 가장 낮다
-          //    ② 누끼 가공본  — 리뷰컷이 9장에 못 미칠 때 보충(우리 산출물이라 안전)
-          //    ③ 업체 원본    — 위 둘로도 못 채울 때만 마지막 보충(빈 슬롯보다는 낫다)
-          //
-          // ⚠️ 서브 9장을 **r.reviewImages(리뷰 풀) 에서 직접** 끌어오던 게 버그였다(실측 2026-08-05).
-          //    리뷰 풀은 "상세 본문 교차용" 이라 카드 대표컷 후보와 다른 목록이다. 사용자가 후보에서
-          //    ×(=툴팁 "서브이미지에서 제외")로 리뷰컷을 다 빼도 리뷰 풀은 그대로였고, 결국 대표1+후보1만
-          //    남긴 상품이 쿠팡엔 추가이미지 6장으로 올라갔다.
-          //    → 갤러리는 **카드에 보이는 r.mainImages 가 유일한 출처**다.
-          //      대표 외에 남긴 후보는 전부 서브로 올라가고, 뺀 건 안 올라간다. 순서도 카드 순서 그대로.
-          //    ①②③ 우선순위는 이제 **후보가 10장을 넘어 잘라내야 할 때만** 쓴다(뭘 살릴지의 기준).
-          //    쿠팡 10장 한도라 그 이상은 물리적으로 못 올린다 — 카드 버튼의 "서브 N장"이 실제 장수다.
-          //    ★ 사용자가 카드에서 고른 것이 있으면 **그게 곧 갤러리**다(pickedMainNames).
-          //      아무것도 안 골랐으면 예전과 같은 자동 기본값(대표 + 추천 상위 9장)이 나온다 —
-          //      화면·등록이 같은 함수를 보므로 "카드엔 6장인데 8장이 올라갔다" 가 생기지 않는다.
-          const galleryNames = pickedMainNames(r);
-          const mainByName = new Map(r.mainImages.map((m) => [m.name, m]));
-          const mainOrdered = galleryNames
-            .map((n) => mainByName.get(n))
-            .filter((x): x is ScannedImageFile => !!x);
-          const eligibleMain = (await Promise.all(mainOrdered.map(async img =>
-            await isEligibleMainImage(img) ? img : null))).filter((img): img is ScannedImageFile => img !== null);
-          const mainUrls = (await uploadScannedImages(eligibleMain, GALLERY_MAX, wm)).filter(Boolean);
-          // 본문 교차 이미지는 리뷰컷만(detailUrls 비움).
-          // ⚠️ 소싱처 상세컷("상품 상세정보" 섹션)은 **쓰지 않는다**(사용자 확정) — 멤버십·적립 배너가
-          //    섞여 들어오는 데다, 상품 정보는 아래 product_info(상품정보제공고시)로 충분하다.
-          //    업로드 자체를 안 하므로 스토리지·전송 비용과 등록 시간도 함께 줄어든다.
-          const detailUrls: string[] = [];
-          // 카드에서 뺀 리뷰컷은 올리지 않는다(r.reviewImages = 편집 반영본).
-          const reviewUrls = (await uploadScannedImages(r.reviewImages || [], 10, wm)).filter(Boolean);
-          const infoUrls = (await uploadScannedImages(r.scanned.infoImages || [], 10, wm)).filter(Boolean);
-
-          const pj = r.scanned.productJson || {};
-          const baseTags = Array.isArray(pj.tags) ? (pj.tags as string[]) : (g.keywords || []);
-          products.push({
-            uid: r.uid,
-            productCode: r.productCode,
-            folderPath: r.folderPath,
-            name: dispName,
-            sourceName: g.originalName,
-            sourceUrl: g.sourceUrl || r.scanned.sourceUrl,
-            brand: (typeof pj.brand === 'string' ? pj.brand : '') || '',
-            sellingPrice: effSelling,
-            originalPrice: effOriginal,
-            sourcePrice: g.sourcePrice ?? (typeof pj.price === 'number' ? pj.price : 0),
-            categoryCode: catCode,
-            categoryPath: e.categoryPath || '',
-            // KC 등 원본 인증 — 서버가 카테고리 메타로 grounding 해 등록 payload 에 반영(전기제품 등록가능)
-            sourceCertifications: (Array.isArray(g.sourceCertifications) && g.sourceCertifications.length)
-              ? g.sourceCertifications
-              : (Array.isArray(pj.certifications) ? (pj.certifications as unknown[]) : undefined),
-            tags: [...new Set([...baseTags, ...optionTags])].slice(0, 20),
-            // 카드에 보이는 그 태그를 그대로 넘긴다(연관검색어 포함, 20칸). 서버가 같은 빌더로
-            // 한 번 더 거르지만 1순위 후보라 순서·내용이 유지된다 — 화면과 등록이 어긋나지 않는다.
-            searchTagsOverride: tagsOf(r),
-            description: e.detail || '',
-            mainImages: [], detailImages: [], reviewImages: [], infoImages: [],
-            noticeMeta: meta.noticeMeta, attributeMeta: meta.attributeMeta,
-            // 사용자 수정값을 그대로 사용(서버 재생성 방지)
-            aiDisplayName: dispName || undefined,
-            descriptionOverride: e.detail || undefined,
-            // 사용자가 확정/직접입력한 옵션값 → 서버가 추출값 대신 사용(빈 객체면 전송 안 함)
-            buyOptionValuesOverride: Object.keys(buyOptionValuesOverride).length ? buyOptionValuesOverride : undefined,
-            // 사용자가 트리/드롭다운에서 고른 쿠팡 속성값(빈 값 제외) — 서버가 자동채움값 대신 사용.
-            attributeValuesOverride: (() => {
-              const av = Object.fromEntries(Object.entries(e.attributeValues).filter(([, v]) => v && v.trim()));
-              return Object.keys(av).length ? av : undefined;
-            })(),
-            // "상품 상세정보"(원본 설명 텍스트·상세컷) 섹션은 쓰지 않는다 — sourceDescription 도 보내지 않는다.
-            preUploadedUrls: {
-              mainImageUrls: mainUrls,
-              detailImageUrls: detailUrls,
-              reviewImageUrls: reviewUrls,
-              infoImageUrls: infoUrls,
-            },
-          });
-          // 이미지 업로드가 등록 시간의 대부분이다 — 상품 한 건이 준비될 때마다 눈금을 올려
-          // 배치(10개)가 끝날 때까지 막대가 멈춰 보이지 않게 한다.
-          setProgress((p) => ({ ...p, prepared: p.prepared + 1 }));
+        // 앞 배치를 등록하는 동안 미리 준비해 둔 게 있으면 그걸 쓴다.
+        const products = await (nextPrep ?? prepareBatch(batch));
+        nextPrep = null;
+        // 다음 배치 업로드를 지금 시작 — 서버가 이번 배치를 쿠팡에 올리는 동안 겹쳐 돈다.
+        const upcoming = targets.slice(b + BATCH_SIZE, b + 2 * BATCH_SIZE);
+        if (upcoming.length > 0) {
+          const p = prepareBatch(upcoming);
+          p.catch(() => { /* 실패는 다음 반복에서 await 할 때 그대로 던져진다 */ });
+          nextPrep = p;
         }
 
         try {
