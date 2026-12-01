@@ -20,6 +20,7 @@ import LlmRegenModal from './LlmRegenModal';
 import SystemSpecCheckButton from './SystemSpecCheckButton';
 import type { LlmTask } from './useBulkRegisterActions';
 import { resolveAgriWeight } from './option-candidates';
+import { useOptionPreviews, optionState } from './useOptionPreviews';
 
 interface BulkStep2ReviewProps {
   products: EditableProduct[];
@@ -242,6 +243,18 @@ export default memo(function BulkStep2Review({
   lowConfidenceCount, rematchingCategory, onRematchLowConfidence,
   stockCheckPhase, stockCheckProgress, stockCheckResults, stockCheckStats, onStockCheck, onExcludeSoldOut,
 }: BulkStep2ReviewProps) {
+  // 구매옵션 미리보기 — 목록에서 바로 "자동 확정 / 옵션별 / 입력 필요"를 보여 준다.
+  const { previews: optionPreviews } = useOptionPreviews(products);
+  const optionSummary = useMemo(() => {
+    const s = { total: 0, ok: 0, variants: 0, need: 0, loading: 0 };
+    for (const p of products) {
+      if (!p.selected || !p.editedCategoryCode) continue;
+      s.total++;
+      const st = optionState(p, optionPreviews[p.uid]);
+      if (st === 'ok') s.ok++; else if (st === 'variants') s.variants++; else if (st === 'need') s.need++; else if (st === 'loading') s.loading++;
+    }
+    return s;
+  }, [products, optionPreviews]);
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [dupDismissed, setDupDismissed] = useState(false);
   const [llmModalOpen, setLlmModalOpen] = useState(false);
@@ -1158,9 +1171,26 @@ export default memo(function BulkStep2Review({
         </div>
       )}
 
+      {/* 구매옵션 한눈에 — 등록 서버와 같은 계산. 입력 필요한 줄만 빨간 칸이 뜬다. */}
+      {optionSummary.total > 0 && (
+        <div className={`rounded-lg p-3 border flex flex-wrap items-center gap-x-4 gap-y-1 text-xs ${optionSummary.need > 0 ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200'}`}>
+          <span className="font-semibold text-gray-800">옵션·수량</span>
+          <span className="text-emerald-700">자동 확정 <b>{optionSummary.ok}</b></span>
+          <span className="text-emerald-700">옵션별 등록 <b>{optionSummary.variants}</b></span>
+          <span className={optionSummary.need > 0 ? 'text-red-600' : 'text-gray-400'}>입력 필요 <b>{optionSummary.need}</b></span>
+          {optionSummary.loading > 0 && <span className="text-gray-400">확인 중 {optionSummary.loading}</span>}
+          <span className="text-gray-500 basis-full">
+            {optionSummary.need > 0
+              ? '빨간 칸(옵션·수량 열)에 실제 값만 넣으면 됩니다. 넣지 않은 상품은 임시값으로 올리지 않고 등록에서 자동으로 빠지며, 나머지는 그대로 등록됩니다.'
+              : '모든 상품의 중량·수량이 원본에서 확정됐습니다 — 그대로 등록하면 됩니다.'}
+          </span>
+        </div>
+      )}
+
       {/* Product table */}
       <BulkProductTable
         products={displayedProducts}
+        optionPreviews={optionPreviews}
         selectedUid={selectedUid}
         thumbnailCache={thumbnailCache}
         stockResults={stockCheckResults}

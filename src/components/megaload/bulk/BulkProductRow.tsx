@@ -6,9 +6,11 @@ import {
 } from 'lucide-react';
 import type { EditableProduct } from './types';
 import type { StockStatus } from './useStockCheck';
+import type { OptionPreviewResult } from '@/app/api/megaload/products/option-preview/route';
+import { missingOptions, optionState } from './useOptionPreviews';
 
 // Shared grid template (matches BulkProductTable header)
-export const GRID_TEMPLATE = '44px 40px 56px 1fr 88px 72px 168px 48px 36px';
+export const GRID_TEMPLATE = '44px 40px 56px 1fr 88px 72px 210px 168px 48px 36px';
 
 const STOCK_BADGE: Record<StockStatus, { bg: string; text: string; label: string } | null> = {
   in_stock: { bg: 'bg-green-100', text: 'text-green-700', label: '판매중' },
@@ -24,6 +26,8 @@ interface BulkProductRowProps {
   isSelected?: boolean; // row selected for detail panel
   thumbnailUrl: string | null;
   stockStatus?: StockStatus;
+  /** 등록 서버와 같은 계산의 구매옵션 미리보기 — 목록에서 바로 보여 준다 */
+  optionInfo?: OptionPreviewResult;
   onLoadThumbnail: (uid: string) => void;
   onToggle: (uid: string) => void;
   onUpdate: (uid: string, field: string, value: string | number) => void;
@@ -39,6 +43,7 @@ const BulkProductRow = memo(function BulkProductRow({
   isSelected,
   thumbnailUrl,
   stockStatus,
+  optionInfo,
   onLoadThumbnail,
   onToggle,
   onUpdate,
@@ -192,6 +197,11 @@ const BulkProductRow = memo(function BulkProductRow({
         />
       </div>
 
+      {/* 옵션·수량 — 펼치지 않아도 보이게. 자동 확정 값 / 옵션별 등록 / 빨간 입력칸 */}
+      <div className="px-2 min-w-0" onClick={(e) => e.stopPropagation()}>
+        <OptionCell p={p} op={optionInfo} onUpdate={onUpdate} />
+      </div>
+
       {/* Category */}
       <div className="px-2">
         <button
@@ -262,5 +272,59 @@ const BulkProductRow = memo(function BulkProductRow({
     </div>
   );
 });
+
+/** 줄 안의 필수옵션 입력칸 — 입력 중엔 로컬, Enter/blur 에서만 커밋(목록 전체 리렌더 방지). */
+function InlineOptionInput({ name, placeholder, onCommit }: { name: string; placeholder: string; onCommit: (v: string) => void }) {
+  const [v, setV] = useState('');
+  return (
+    <input
+      value={v}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => { if (v.trim()) onCommit(v.trim()); }}
+      onKeyDown={(e) => { if (e.key === 'Enter' && v.trim()) { onCommit(v.trim()); (e.target as HTMLInputElement).blur(); } }}
+      placeholder={placeholder}
+      title={`${name} — 원본에서 하나로 정할 수 없어 직접 입력이 필요합니다. 입력 안 하면 이 상품은 등록에서 빠집니다.`}
+      className="w-full px-1.5 py-0.5 text-[11px] border border-red-400 bg-red-50 rounded focus:ring-1 focus:ring-red-400 outline-none"
+    />
+  );
+}
+
+function OptionCell({ p, op, onUpdate }: { p: EditableProduct; op?: OptionPreviewResult; onUpdate: (uid: string, field: string, value: string | number) => void }) {
+  const state = optionState(p, op);
+  if (state === 'none') return <span className="text-[11px] text-gray-300">카테고리 먼저</span>;
+  if (state === 'loading') return <span className="text-[11px] text-gray-400">옵션 확인 중…</span>;
+  if (state === 'variants') {
+    const vs = op!.variants!;
+    return (
+      <div className="leading-tight" title={vs.map((v) => `${v.optionName} → ${v.values}`).join('\n')}>
+        <span className="text-[11px] font-semibold text-emerald-700">옵션별 {vs.length}개 등록</span>
+        <p className="text-[10px] text-emerald-800 truncate">{vs.map((v) => v.values.match(/\d[\d.]*\s*(?:kg|g|ml|l|개|매|정|포|봉)/i)?.[0] || v.optionName).join(' / ')}</p>
+      </div>
+    );
+  }
+  if (state === 'need') {
+    const miss = missingOptions(p, op);
+    const nm = miss[0];
+    const commit = (v: string) => onUpdate(p.uid, 'editedBuyOptionValues', { ...(p.editedBuyOptionValues || {}), [nm]: v } as unknown as string);
+    return (
+      <div className="leading-tight">
+        <span className="text-[10px] font-semibold text-red-600">{nm} 입력 필요{miss.length > 1 ? ` 외 ${miss.length - 1}` : ''}</span>
+        <InlineOptionInput name={nm} placeholder={/중량|무게/.test(nm) ? '예: 500g' : /용량/.test(nm) ? '예: 500ml' : '실제 값'} onCommit={commit} />
+      </div>
+    );
+  }
+  // ok — 최종 값(사람이 넣은 값 우선) 표시
+  const vals = (op!.buyOptions || []).map((b) => {
+    const user = (p.editedBuyOptionValues?.[b.name] || '').trim();
+    return `${b.name.replace(/^개당\s*/, '')} ${user || `${b.value}${b.unit || ''}`}`;
+  });
+  const fromSource = (op!.sourceFilled?.length ?? 0) > 0;
+  return (
+    <div className="leading-tight" title={vals.join('\n')}>
+      <span className="text-[11px] text-emerald-700 font-medium">자동 확정{fromSource && <span className="ml-1 text-[9px] px-1 rounded bg-emerald-100">원본</span>}</span>
+      <p className="text-[10px] text-gray-700 truncate">{vals.join(' · ') || '필수옵션 없음'}</p>
+    </div>
+  );
+}
 
 export default BulkProductRow;

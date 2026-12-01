@@ -5,6 +5,7 @@ import { FixedSizeList, type ListOnItemsRenderedProps } from 'react-window';
 import BulkProductRow, { GRID_TEMPLATE } from './BulkProductRow';
 import type { EditableProduct, SortField, SortDirection } from './types';
 import type { StockStatus } from './useStockCheck';
+import type { OptionPreviewMap } from './useOptionPreviews';
 
 const ROW_HEIGHT = 56;
 const OVERSCAN = 15;
@@ -14,6 +15,8 @@ interface BulkProductTableProps {
   selectedUid: string | null;
   thumbnailCache: Record<string, string | null>;
   stockResults?: Record<string, { status: StockStatus }>;
+  /** 줄마다 구매옵션 미리보기(등록 서버와 같은 계산) */
+  optionPreviews?: OptionPreviewMap;
   sortField: SortField;
   sortDirection: SortDirection;
   onToggle: (uid: string) => void;
@@ -33,6 +36,7 @@ interface RowData {
   selectedUid: string | null;
   thumbnailCache: Record<string, string | null>;
   stockResults?: Record<string, { status: StockStatus }>;
+  optionPreviews?: OptionPreviewMap;
   onLoadThumbnail: (uid: string) => void;
   onToggle: (uid: string) => void;
   onUpdate: (uid: string, field: string, value: string | number) => void;
@@ -54,6 +58,7 @@ const Row = memo(function Row({ index, style, data }: { index: number; style: Re
       isSelected={data.selectedUid === p.uid}
       thumbnailUrl={data.thumbnailCache[p.uid] ?? null}
       stockStatus={data.stockResults?.[p.uid]?.status}
+      optionInfo={data.optionPreviews?.[p.uid]}
       onLoadThumbnail={data.onLoadThumbnail}
       onToggle={data.onToggle}
       onUpdate={data.onUpdate}
@@ -75,6 +80,7 @@ const Row = memo(function Row({ index, style, data }: { index: number; style: Re
   // 이 row의 thumbnail / stock
   if (prev.data.thumbnailCache[uid] !== next.data.thumbnailCache[uid]) return false;
   if (prev.data.stockResults?.[uid]?.status !== next.data.stockResults?.[uid]?.status) return false;
+  if (prev.data.optionPreviews?.[uid] !== next.data.optionPreviews?.[uid]) return false;
   // 콜백 reference는 부모에서 useCallback으로 안정 — 변경되어도 무시 (행위는 동일)
   return true;
 });
@@ -84,6 +90,7 @@ export default function BulkProductTable({
   selectedUid,
   thumbnailCache,
   stockResults,
+  optionPreviews,
   sortField,
   sortDirection,
   onToggle,
@@ -124,6 +131,7 @@ export default function BulkProductTable({
     selectedUid,
     thumbnailCache,
     stockResults,
+    optionPreviews,
     onLoadThumbnail,
     onToggle,
     onUpdate,
@@ -131,7 +139,7 @@ export default function BulkProductTable({
     onRowClick,
     onPrewarmProduct,
     onPrewarmCancel,
-  }), [products, selectedUid, thumbnailCache, stockResults, onLoadThumbnail, onToggle, onUpdate, onCategoryClick, onRowClick, onPrewarmProduct, onPrewarmCancel]);
+  }), [products, selectedUid, thumbnailCache, stockResults, optionPreviews, onLoadThumbnail, onToggle, onUpdate, onCategoryClick, onRowClick, onPrewarmProduct, onPrewarmCancel]);
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -158,6 +166,7 @@ export default function BulkProductTable({
           원가<SortIndicator field="price" />
         </div>
         <div className="px-2 text-right">판매가</div>
+        <div className="px-2">옵션·수량</div>
         <div className={`px-2 ${headerClass('confidence')}`} onClick={() => onSort('confidence')}>
           카테고리<SortIndicator field="confidence" />
         </div>

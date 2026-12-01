@@ -3656,41 +3656,8 @@ export function useBulkRegisterActions() {
       return;
     }
 
-    // ─── 옵션 자동값 경고 (강한 경고 — 확인하면 강행 가능) ───
-    //   필수 "중량/용량" 옵션인데 상품명에서 중량을 못 뽑고 사용자도 안 채운 경우,
-    //   서버가 기본값(예: 1ml)으로 채워 쿠팡에 잘못 등록될 수 있음 → 확인창으로 경고.
-    //   (중량/용량은 택1 그룹이어도 하나만 채워지거나 이름에서 추출되면 OK 로 본다)
-    const WEIGHT_OPT_RE = /중량|용량/;
-    const autoDefaultRisk: { product: typeof selectedProducts[number]; options: string[] }[] = [];
-    for (const p of selectedProducts) {
-      const meta = categoryMetaCache[p.editedCategoryCode];
-      const weightOpts = (meta?.attributeMeta || []).filter(
-        (a) => a.required && a.exposed === 'EXPOSED' && WEIGHT_OPT_RE.test(a.attributeTypeName),
-      );
-      if (weightOpts.length === 0) continue;
-      const filled = p.editedBuyOptionValues || {};
-      const anyWeightFilled = weightOpts.some((a) => filled[a.attributeTypeName]?.trim());
-      const weightFromName = !!resolveAgriWeight(p.editedDisplayProductName, p.name, p.editedAgriWeight);
-      if (!anyWeightFilled && !weightFromName) {
-        autoDefaultRisk.push({ product: p, options: [...new Set(weightOpts.map((a) => a.attributeTypeName))] });
-      }
-    }
-    if (autoDefaultRisk.length > 0) {
-      const sample = autoDefaultRisk.slice(0, 5).map(({ product: p, options }) =>
-        `· ${(p.editedDisplayProductName || p.name).slice(0, 34)} → ${options.join('/')}`,
-      ).join('\n');
-      const more = autoDefaultRisk.length > 5 ? `\n... 외 ${autoDefaultRisk.length - 5}개` : '';
-      const proceed = window.confirm(
-        `⚠️ 옵션 자동값 경고 (${autoDefaultRisk.length}개 상품)\n\n` +
-        `아래 상품들은 필수 "중량/용량" 옵션을 상품명에서 추출하지 못했습니다.\n\n` +
-        `${sample}${more}\n\n` +
-        `등록할 때 네이버 원본의 옵션명·상품정보고시에서 값이 하나로 확정되면 자동으로 채웁니다\n` +
-        `(원본 옵션이 여러 개면 옵션별로 등록). 확정이 안 되면 그 상품은 임시값(1ml 등)으로 올리지 않고\n` +
-        `"필수옵션 확정 불가"로 등록에서 빠집니다 — 그때 "옵션/아이템 > 중량/용량"에 실제값을 넣어 다시 등록하세요.\n\n` +
-        `계속 진행할까요?`,
-      );
-      if (!proceed) return;
-    }
+    // (예전 "옵션 자동값 경고" 확인창은 없앴다 — 이제 등록 서버가 네이버 원본 옵션·고시로 중량·수량을
+    //  확정하고, 확정 못 한 상품만 임시값 없이 등록에서 뺀다. 검수 화면 "옵션·수량" 열이 미리 보여 준다.)
 
     setStep(3); setRegistering(true); setIsPaused(false); isPausedRef.current = false; setAccountBlocked(null); setStartTime(Date.now());
     setRegisteredProductIds([]); // 이번 등록 성공분 초기화(실시간 전파 결과 폴링 대상)
