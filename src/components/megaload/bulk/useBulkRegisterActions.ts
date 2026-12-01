@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { polishDisplayName } from '@/lib/megaload/services/display-name-polish';
 import { pickAndScanFolder, uploadScannedImages, uploadSingleImage, compressImage, rescanMainImages, isEligibleMainImage, ImageUploadError, type ScannedImageFile } from '@/lib/megaload/services/client-folder-scanner';
 import { validateProductLocal } from '@/lib/megaload/services/product-validator';
 import type {
@@ -878,7 +879,10 @@ export function useBulkRegisterActions() {
                 .catch(() => { /* silent */ });
             }
             // 생성 실패해서 빈 문자열 나오면 원본 sanitize 값으로 fallback (절대 빈값으로 두지 않음)
-            const finalDpn = generatedTrim || target.name.slice(0, 100);
+            // 카테고리 조각·라벨 찌꺼기·홍보어 도배를 걷어낸다(등록 서버와 같은 함수 — 화면 = 실제).
+            const finalDpn = polishDisplayName(generatedTrim || target.name.slice(0, 100), {
+              categoryPath: target.editedCategoryName, sourceName: target.name,
+            });
             updated[globalIdx] = {
               ...updated[globalIdx],
               editedDisplayProductName: finalDpn,

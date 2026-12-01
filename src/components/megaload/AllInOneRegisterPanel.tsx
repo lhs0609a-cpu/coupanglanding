@@ -33,6 +33,7 @@ import {
   collectFolderFiles, uploadFolderFiles, startLocalGenerate, pollGenStatus,
   type HelperDiag, type LocalEndpoint, type GenProgress, type GenStep,
 } from '@/lib/megaload/allinone-local';
+import { polishDisplayName } from '@/lib/megaload/services/display-name-polish';
 import { focusNextField } from './focusNextField';
 import PreUploadConfirmModal from './PreUploadConfirmModal';
 import SkipReviewRiskModal, { type SkipReviewPlan, type SkipReviewOptions } from './SkipReviewRiskModal';
@@ -360,7 +361,10 @@ function scrubForbidden(text: string, categoryPath?: string): string {
 function initEdit(g: GenRecord | null): RowEdit {
   const catPath = g?.categoryPath || '';
   return {
-    displayName: scrubForbidden(g?.displayName || '', catPath),
+    // 노출명 정리(카테고리 조각·라벨 찌꺼기·홍보어 도배 제거) — 등록 서버와 같은 함수라 화면 = 실제.
+    displayName: polishDisplayName(scrubForbidden(g?.displayName || '', catPath), {
+      categoryPath: catPath, sourceName: g?.originalName || '',
+    }),
     sellingPrice: g?.sellingPrice ?? null,
     categoryCode: g?.categoryCode || '',
     categoryPath: catPath,

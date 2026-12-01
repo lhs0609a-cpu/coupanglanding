@@ -8,6 +8,7 @@
 import { buildCoupangProductPayload, type DeliveryInfo, type ReturnInfo, type AttributeMeta, type CertificationInfo, type OptionVariant } from './coupang-product-builder';
 import { fillNoticeFields, aiFillRemainingNotices, flattenSourceNotice, type NoticeCategoryMeta, type FilledNoticeCategory, type ExtractedNoticeHints } from './notice-field-filler';
 import { extractOptionsEnhanced, type ExtractedOptions } from './option-extractor';
+import { polishDisplayName } from './display-name-polish';
 import { syncDisplayNameWithOptions } from './display-name-generator';
 import { selectWithSeed } from './item-winner-prevention';
 import type { PreventionConfig } from './item-winner-prevention';
@@ -215,10 +216,13 @@ export async function buildProductPayload(params: BuildPayloadParams): Promise<B
   //   상품 옵션값과 표기를 일관되게 맞춘다.
   const userEditedDisplayName = product.displayProductNameOverride;
   const rawDisplayName = userEditedDisplayName || product.aiDisplayName;
+  //   자동명은 마지막에 정리(카테고리 조각·라벨 찌꺼기·홍보어 도배 제거). 사용자가 직접 고친 이름은 건드리지 않는다.
   const syncedDisplayName = userEditedDisplayName
     ? userEditedDisplayName
     : rawDisplayName
-      ? syncDisplayNameWithOptions(rawDisplayName, extracted.buyOptions)
+      ? polishDisplayName(syncDisplayNameWithOptions(rawDisplayName, extracted.buyOptions), {
+          categoryPath: product.categoryPath, sourceName: product.sourceName,
+        })
       : rawDisplayName;
 
   // ── 과일/신선식품 표시규정 자동 준수 (쿠팡 신뢰관리센터 가이드) ──
