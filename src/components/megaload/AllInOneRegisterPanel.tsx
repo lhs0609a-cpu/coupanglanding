@@ -246,6 +246,11 @@ function isJunkSourceName(name?: string | null): boolean {
     || s === 'NAVER' || s === 'Unknown';
 }
 
+/** 옵션 추출·기억의 기준이 되는 원본 상품명(로그인/에러 제목이면 노출명). 미리보기 요청과 같은 규칙. */
+function optSourceName(r: { gen: { originalName?: string | null } | null; edit: { displayName: string } }): string {
+  return (r.gen?.originalName && !isJunkSourceName(r.gen.originalName)) ? r.gen.originalName : r.edit.displayName;
+}
+
 /** 옵션 표시문자열(값+단위) — 오버라이드 전송/비교용. */
 function optDisplay(o: { value: string; unit?: string }): string {
   return `${o.value ?? ''}${o.unit || ''}`.trim();
@@ -266,6 +271,39 @@ function unresolvedOptionInput(
     const c = cur.get(nm);
     return !c || c === placeholder.get(nm); // 비었거나 placeholder 그대로 = 미입력
   });
+}
+
+/**
+ * 직접 입력한 옵션값 기억 — 같은 원본 상품명 + 옵션명이면 다음 판에도 자동으로 채운다.
+ * 같은 상품이 소싱에 몇 번이고 다시 들어온다(실측: 같은 참깨 상품 4회). 매번 묻지 않는다.
+ * 이 PC 브라우저에만 남는다(localStorage). 쿠팡에 보내기 전 카드에서 그대로 보이므로 틀리면 고치면 된다.
+ */
+const OPT_MEMORY_KEY = 'megaload.allinone.optionMemory.v1';
+const OPT_MEMORY_MAX = 3000;
+type OptMemory = Record<string, { value: string; unit?: string; at: number }>;
+function optProductKey(name: string): string {
+  return String(name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+function optMemKey(productName: string, optName: string): string {
+  return `${optProductKey(productName)}|${optName}`;
+}
+function loadOptMemory(): OptMemory {
+  if (typeof window === 'undefined') return {};
+  try { return JSON.parse(window.localStorage.getItem(OPT_MEMORY_KEY) || '{}') as OptMemory; } catch { return {}; }
+}
+function rememberOptValues(entries: { productName: string; name: string; value: string; unit?: string }[]): void {
+  if (typeof window === 'undefined' || entries.length === 0) return;
+  const mem = loadOptMemory();
+  const now = Date.now();
+  for (const e of entries) {
+    if (!e.productName || !e.name || !e.value.trim()) continue;
+    mem[optMemKey(e.productName, e.name)] = { value: e.value.trim(), unit: e.unit || undefined, at: now };
+  }
+  const keys = Object.keys(mem);
+  if (keys.length > OPT_MEMORY_MAX) {
+    keys.sort((a, b) => mem[a].at - mem[b].at).slice(0, keys.length - OPT_MEMORY_MAX).forEach((k) => { delete mem[k]; });
+  }
+  try { window.localStorage.setItem(OPT_MEMORY_KEY, JSON.stringify(mem)); } catch { /* 저장공간 부족 — 기억만 못 할 뿐 */ }
 }
 
 /** ms → "m분 s초" / "s초" (진행 경과·ETA 표시용). */
@@ -928,6 +966,8 @@ export default function AllInOneRegisterPanel() {
   const [optionPreviews, setOptionPreviews] = useState<Map<string, OptionPreviewResult>>(new Map());
   // (uid:categoryCode) 단위로 1회만 자동 채움 — 이후 사용자 수동 수정을 덮어쓰지 않게.
   const optionFilledRef = useRef<Set<string>>(new Set());
+  // 카드별로 사람이 직접 고친 옵션명 — 옵션칸을 다시 채울 때(카테고리 변경 등) 이 값은 지키지 않고 덮던 문제 방지.
+  const userOptRef = useRef<Map<string, Set<string>>>(new Map());
 
   // ── 도우미 직독 ────────────────────────────────────────────────────
   // 도우미(pair-server)가 마지막으로 생성을 끝낸 폴더의 결과를 localhost 에서 미리 받아둔다.
@@ -1104,6 +1144,7 @@ export default function AllInOneRegisterPanel() {
       displayName: r.edit.displayName,
       tags: r.gen?.keywords,
       categoryPath: r.edit.categoryPath,
+      sourceId: r.gen?.sourceId != null ? String(r.gen.sourceId) : undefined,
     }));
   // 카테고리·원본명이 바뀔 때만 재조회 (카드 편집마다 때리지 않도록)
   const optionKey = optionInput.map((c) => `${c.uid}:${c.categoryCode}`).join('|');
@@ -1139,10 +1180,27 @@ export default function AllInOneRegisterPanel() {
           have.add(nm);
           options.push({ name: nm, value: '', unit: undefined });
         }
-        // 상품명에서 못 뽑아 억지 기본값이 들어간 필수옵션이 있으면 자동승인을 풀어
-        // 사용자가 직접 입력하도록 강제(억지값 등록 방지).
-        const needsInput = (res2.needsInput?.length ?? 0) > 0;
-        return { ...r, edit: { ...r.edit, options }, approved: needsInput ? false : r.approved };
+        // 한 번 입력한 값은 다시 묻지 않는다:
+        //   ① 이 카드에서 사람이 직접 고친 옵션(카테고리를 바꿔 다시 채울 때도 유지)
+        //   ② 같은 원본 상품명으로 예전에 입력해 둔 값(브라우저 기억)
+        const mine = userOptRef.current.get(r.uid);
+        const prevByName = new Map(r.edit.options.map((o) => [o.name, o]));
+        const mem = loadOptMemory();
+        const pName = optSourceName(r);
+        const needSet = new Set(res2.needsInput || []);
+        for (let k = 0; k < options.length; k++) {
+          const o = options[k];
+          const prevOpt = mine?.has(o.name) ? prevByName.get(o.name) : undefined;
+          if (prevOpt && prevOpt.value.trim()) { options[k] = { ...o, value: prevOpt.value, unit: prevOpt.unit }; continue; }
+          if (needSet.has(o.name)) {
+            const m = mem[optMemKey(pName, o.name)];
+            if (m?.value) options[k] = { ...o, value: m.value, unit: m.unit };
+          }
+        }
+        // 상품명에서 못 뽑아 억지 기본값이 들어간 필수옵션이 **아직 비어 있으면** 자동승인을 풀어
+        // 사용자가 직접 입력하도록 강제(억지값 등록 방지). 위에서 채워졌으면 막지 않는다.
+        const stillMissing = unresolvedOptionInput({ ...r.edit, options }, res2).length > 0;
+        return { ...r, edit: { ...r.edit, options }, approved: stillMissing ? false : r.approved };
       }));
     } catch {
       // 미리보기 실패는 등록을 막지 않는다 — 서버가 등록 때 다시 추출한다.
@@ -1936,12 +1994,53 @@ export default function AllInOneRegisterPanel() {
   // ── 인라인 편집 ──────────────────────────────────────────────────
   const patchEdit = (uid: string, patch: Partial<RowEdit>) =>
     setRows((prev) => prev.map((r) => (r.uid === uid ? { ...r, edit: { ...r.edit, ...patch } } : r)));
+  /**
+   * 옵션 한 칸 수정. 값(value/unit)을 고치면:
+   *   - 이 카드에서 "사람이 고친 옵션"으로 기억(카테고리를 바꿔 옵션칸이 다시 채워져도 유지)
+   *   - **같은 원본 상품명**의 다른 카드 중 같은 옵션이 아직 비었거나 기본값 그대로인 곳에 같이 채움
+   *   - 브라우저에 기억 → 같은 상품이 다음에 또 들어와도 묻지 않음
+   *   - 이 입력으로 막힌 칸이 다 풀렸으면 승인도 다시 켬(막힌 이유가 그것뿐이었으므로)
+   */
   const patchOption = (uid: string, idx: number, patch: Partial<OptionField>) =>
-    setRows((prev) => prev.map((r) => {
-      if (r.uid !== uid) return r;
-      const options = r.edit.options.map((o, i) => (i === idx ? { ...o, ...patch } : o));
-      return { ...r, edit: { ...r.edit, options } };
-    }));
+    setRows((prev) => {
+      const src = prev.find((r) => r.uid === uid);
+      const before = src?.edit.options[idx];
+      if (!src || !before) return prev;
+      const after = { ...before, ...patch };
+      const valueChanged = patch.value !== undefined || patch.unit !== undefined;
+      const pName = optSourceName(src);
+      const pKey = optProductKey(pName);
+      const remember: { productName: string; name: string; value: string; unit?: string }[] = [];
+      const next = prev.map((r) => {
+        const isSrc = r.uid === uid;
+        if (!isSrc && !(valueChanged && after.name && after.value.trim() && optProductKey(optSourceName(r)) === pKey)) return r;
+        const op = optionPreviews.get(r.uid);
+        let options: OptionField[];
+        if (isSrc) {
+          options = r.edit.options.map((o, i) => (i === idx ? after : o));
+        } else {
+          // 다른 카드는 **아직 안 채운 칸**만 채운다 — 사람이 따로 넣은 값은 덮지 않는다.
+          const missing = new Set(unresolvedOptionInput(r.edit, op));
+          const j = r.edit.options.findIndex((o) => o.name === after.name);
+          if (j < 0 || !missing.has(after.name)) return r;
+          options = r.edit.options.map((o, i) => (i === j ? { ...o, value: after.value, unit: after.unit } : o));
+        }
+        if (valueChanged && after.name) {
+          const s = userOptRef.current.get(r.uid) ?? new Set<string>();
+          s.add(after.name);
+          userOptRef.current.set(r.uid, s);
+        }
+        const wasMissing = unresolvedOptionInput(r.edit, op).length > 0;
+        const nowMissing = unresolvedOptionInput({ ...r.edit, options }, op).length > 0;
+        const reapprove = wasMissing && !nowMissing && isEligible(r.edit) && !r.gen?.needsReview;
+        return { ...r, edit: { ...r.edit, options }, approved: reapprove ? true : r.approved };
+      });
+      if (valueChanged && after.name && after.value.trim() && (optionPreviews.get(uid)?.needsInput || []).includes(after.name)) {
+        remember.push({ productName: pName, name: after.name, value: after.value, unit: after.unit });
+      }
+      rememberOptValues(remember);
+      return next;
+    });
   const addOption = (uid: string) =>
     setRows((prev) => prev.map((r) => (r.uid === uid
       ? { ...r, edit: { ...r.edit, options: [...r.edit.options, { name: '', value: '' }] } } : r)));
@@ -2745,7 +2844,8 @@ export default function AllInOneRegisterPanel() {
           //   자동추출과 같은 값은 굳이 안 보내고(서버가 단위까지 정확), 사용자가 바꾼/직접입력한 것만 override.
           const optPrev = optionPreviews.get(r.uid);
           const prevByName = new Map((optPrev?.buyOptions || []).map((o) => [o.name, optDisplay(o)]));
-          const needsSet = new Set(optPrev?.needsInput || []);
+          // 원본 옵션명에서 채운 값도 서버는 모른다(상품명만 다시 본다) — 직접입력처럼 반드시 보낸다.
+          const needsSet = new Set([...(optPrev?.needsInput || []), ...(optPrev?.sourceFilled || [])]);
           const buyOptionValuesOverride: Record<string, string> = {};
           for (const o of e.options) {
             const cur = optDisplay(o);
@@ -3861,6 +3961,9 @@ export default function AllInOneRegisterPanel() {
                   </div>
                   {op?.ambiguous && (
                     <p className="text-[10px] text-amber-600">택1 상품 — 값 확인 필요{op.optionCandidates?.length ? `: ${op.optionCandidates.map((c) => `${c.name}(${c.candidates.join('/')})`).join(', ')}` : ''}</p>
+                  )}
+                  {(op?.sourceFilled?.length ?? 0) > 0 && (
+                    <p className="text-[10px] text-emerald-700">상품명에 없던 {op!.sourceFilled!.join('·')}을(를) 원본 기본옵션명에서 찾아 채웠습니다 — 맞는지만 확인하세요.</p>
                   )}
                   {missNames.size > 0 && (
                     <p className="text-[10px] text-red-600">⚠️ 상품명에 {[...missNames].join('·')} 정보가 없습니다 — 실제 값을 직접 입력하세요(입력 전 등록 불가).</p>

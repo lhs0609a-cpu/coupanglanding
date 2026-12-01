@@ -11,7 +11,7 @@
 // ============================================================
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { createClient, createServiceClient } from '@/lib/supabase/server';
 import { extractOptionsEnhanced } from '@/lib/megaload/services/option-extractor';
 
 export const maxDuration = 60;
@@ -27,6 +27,23 @@ export interface OptionPreviewResult {
   optionCandidates?: { name: string; candidates: string[] }[];
   /** 상품명에서 못 뽑아 억지 기본값이 들어간 필수옵션명 — 사용자가 직접 입력해야 함(억지값 등록 방지) */
   needsInput?: string[];
+  /**
+   * 상품명엔 없었지만 **원본 네이버 기본옵션명**(예: "참깨1kg")에서 찾아 채운 옵션명.
+   * 서버 등록 경로는 상품명만 다시 보므로, 클라이언트가 이 값들을 반드시 override 로 보내야 한다.
+   */
+  sourceFilled?: string[];
+}
+
+/**
+ * 원본 상품의 **기본가 옵션명** — 판매가가 기준으로 삼는 그 옵션(추가금 0원, 품절 아님).
+ * 상품명에 중량이 없어도 옵션명엔 있는 경우가 많다(실측: 개당 중량 미기재 79건 중 29건).
+ */
+function baseOptionName(opts: unknown): string | null {
+  if (!Array.isArray(opts)) return null;
+  const list = opts as { optionName?: string; price?: number; soldOut?: boolean }[];
+  const live = list.filter((o) => o && typeof o.optionName === 'string' && o.optionName.trim() && !o.soldOut);
+  const base = live.find((o) => !o.price) ?? null;
+  return base?.optionName?.trim() || null;
 }
 
 /**
@@ -70,6 +87,8 @@ interface ReqProduct {
   productName: string;
   /** AI 노출명(폴백 소스) */
   displayName?: string;
+  /** 네이버 원본 상품번호 — 소싱 원본의 옵션명을 찾아 상품명에 없는 스펙을 보충한다 */
+  sourceId?: string;
   brand?: string;
   tags?: string[];
   categoryPath?: string;
@@ -85,20 +104,51 @@ export async function POST(req: NextRequest) {
     const products = body.products || [];
     if (products.length === 0) return NextResponse.json({ results: [] });
 
+    // 원본 옵션명 일괄 조회 — 실패해도 미리보기는 상품명만으로 계속한다.
+    const baseOptBySource = new Map<string, string>();
+    const sourceIds = [...new Set(products.map((p) => String(p.sourceId || '').trim()).filter((s) => /^\d+$/.test(s)))];
+    if (sourceIds.length > 0) {
+      try {
+        const service = await createServiceClient();
+        const { data } = await service.from('sh_naver_sourcing_products')
+          .select('product_no, options:detail->options')
+          .in('product_no', sourceIds.slice(0, 500));
+        for (const row of (data || []) as { product_no: string; options: unknown }[]) {
+          const nm = baseOptionName(row.options);
+          if (nm) baseOptBySource.set(String(row.product_no), nm);
+        }
+      } catch { /* 원본 조회 실패 — 상품명만으로 진행 */ }
+    }
+
     const results: OptionPreviewResult[] = await Promise.all(products.map(async (p) => {
       if (!p.categoryCode) {
         return { uid: p.uid, buyOptions: [], confidence: 0, warnings: ['카테고리 코드 없음'] };
       }
       try {
         const name = (p.productName || p.displayName || '').trim();
-        const ext = await extractOptionsEnhanced({
-          productName: name,
+        const run = (productName: string) => extractOptionsEnhanced({
+          productName,
           displayName: p.displayName && p.displayName !== name ? p.displayName : undefined,
           categoryCode: String(p.categoryCode),
           brand: p.brand,
           tags: p.tags,
           categoryPath: p.categoryPath,
         });
+        let ext = await run(name);
+        let needsInput = placeholderOptionNames(ext.warnings);
+        let sourceFilled: string[] | undefined;
+        // 상품명으로 못 채운 필수옵션이 있으면 원본 기본옵션명을 덧붙여 한 번 더 뽑는다.
+        const baseOpt = p.sourceId ? baseOptBySource.get(String(p.sourceId)) : undefined;
+        if (needsInput.length > 0 && baseOpt) {
+          const ext2 = await run(`${name} ${baseOpt}`);
+          const need2 = placeholderOptionNames(ext2.warnings);
+          const filled = needsInput.filter((n) => !need2.includes(n));
+          if (filled.length > 0) {
+            ext = ext2;
+            needsInput = need2;
+            sourceFilled = filled;
+          }
+        }
         return {
           uid: p.uid,
           buyOptions: ext.buyOptions,
@@ -106,7 +156,8 @@ export async function POST(req: NextRequest) {
           warnings: ext.warnings,
           ambiguous: ext.ambiguous,
           optionCandidates: ext.optionCandidates,
-          needsInput: placeholderOptionNames(ext.warnings),
+          needsInput,
+          sourceFilled,
         };
       } catch (e) {
         return {
