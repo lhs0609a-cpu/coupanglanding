@@ -447,6 +447,9 @@ export default memo(function BulkStep2Review({
         const sr = stockCheckResults?.[p.uid];
         return sr && (sr.status === 'sold_out' || sr.status === 'removed');
       });
+    } else if (filterMode === 'need-option') {
+      // 필수 옵션(중량·수량 등)을 사람이 넣어야 하는 상품만 — 넣는 순간 목록에서 빠진다.
+      result = result.filter(p => p.selected && optionState(p, optionPreviews[p.uid]) === 'need');
     } else if (filterMode === 'image-review') {
       // 이미지 신뢰도 낮은 상품만 표시: diversityScore < 70 또는 유형 2종 이하 또는 워터마크 감지 또는 이미지 3장 미만
       result = result.filter(p => {
@@ -478,7 +481,7 @@ export default memo(function BulkStep2Review({
     }
 
     return result;
-  }, [products, filterMode, debouncedSearch, sortField, sortDirection]);
+  }, [products, filterMode, debouncedSearch, sortField, sortDirection, optionPreviews]);
 
   const handleSort = useCallback((field: SortField) => {
     if (sortField === field) {
@@ -549,6 +552,7 @@ export default memo(function BulkStep2Review({
     { mode: 'no-category', label: '카테고리 미매칭' },
     { mode: 'no-image', label: '이미지 없음' },
     { mode: 'skipped', label: '제외됨', count: skippedCount },
+    ...(optionSummary.need > 0 ? [{ mode: 'need-option' as FilterMode, label: '옵션 입력 필요', count: optionSummary.need }] : []),
     ...(soldOutCount > 0 ? [{ mode: 'sold-out' as FilterMode, label: '품절', count: soldOutCount, icon: <PackageX className="w-3 h-3 inline mr-1" /> }] : []),
     { mode: 'image-review' as FilterMode, label: '이미지 검토', count: products.filter(p => {
       const meta = p.detailImageSelectionMeta;
@@ -1179,6 +1183,12 @@ export default memo(function BulkStep2Review({
           <span className="text-emerald-700">옵션별 등록 <b>{optionSummary.variants}</b></span>
           <span className={optionSummary.need > 0 ? 'text-red-600' : 'text-gray-400'}>입력 필요 <b>{optionSummary.need}</b></span>
           {optionSummary.loading > 0 && <span className="text-gray-400">확인 중 {optionSummary.loading}</span>}
+          {optionSummary.need > 0 && (
+            <button type="button" onClick={() => setFilterMode(filterMode === 'need-option' ? 'all' : 'need-option')}
+              className="ml-auto px-2.5 py-1 rounded-md bg-red-600 text-white font-semibold hover:bg-red-700">
+              {filterMode === 'need-option' ? '전체 보기' : `입력 필요 ${optionSummary.need}개만 모아 보기`}
+            </button>
+          )}
           <span className="text-gray-500 basis-full">
             {optionSummary.need > 0
               ? '빨간 칸(옵션·수량 열)에 실제 값만 넣으면 됩니다. 넣지 않은 상품은 임시값으로 올리지 않고 등록에서 자동으로 빠지며, 나머지는 그대로 등록됩니다.'

@@ -811,8 +811,8 @@ export function extractOptionsFromDetails(productName: string, details: Category
   if (choose1Opts.length > 0 && !choose1Filled) {
     const choose1Names = choose1Opts.map((o) => o.name).join('/');
     warnings.push(`택1 필수 옵션 '${choose1Names}' 중 하나도 추출할 수 없습니다.`);
-    // 첫 번째 택1 옵션에 기본값 추가 (등록 실패 방지)
-    const first = choose1Opts[0];
+    // 상품에 맞는 택1 옵션을 골라 기본값 추가 (등록 실패 방지 — 이 칸이 "직접 입력" 대상이 된다)
+    const first = pickChoose1Fallback(choose1Opts, `${productName} ${(details as { path?: string; categoryPath?: string })?.path || (details as { categoryPath?: string })?.categoryPath || ''}`);
     if (first.required) {
       // 단위형 택1 옵션: 무조건 숫자 "1" (텍스트+단위 → API 에러)
       const fallbackValue = first.unit ? '1' : '상세페이지 참조';
@@ -937,6 +937,34 @@ function validateUnitWeightPlausibility(
 }
 
 // ─── 필수 옵션 기본값 (추출 실패 시 쿠팡 등록 거부 방지) ──
+
+
+/**
+ * 택1 그룹(개당 중량/개당 용량/개당 캡슐…)이 전부 추출 실패했을 때 **어느 칸을 사람에게 물을지** 고른다.
+ * 예전엔 목록의 첫 항목을 기계적으로 골라, 쌀에 "개당 용량(ml)"을 입력하라고 했다(실측).
+ * 원문의 단위 표기 → 상품 성질(액체/고체/정제) 순으로 판단하고, 모르면 중량을 우선한다.
+ */
+function pickChoose1Fallback<T extends { name: string; unit?: string }>(opts: T[], text: string): T {
+  const t = String(text || '');
+  const find = (re: RegExp) => opts.find((o) => re.test(o.name) || re.test(o.unit || ''));
+  const weight = find(/중량|무게|^g$|^kg$/);
+  const volume = find(/용량|^ml$|^l$|^L$/);
+  const tablet = find(/캡슐|정|알|^정$/);
+  if (tablet && /\d+\s*(정|캡슐|알)(?![가-힣])/.test(t)) return tablet;
+  const hasMl = /\d\s*(ml|mL|ML|l|L|리터|ℓ|㎖)(?![a-zA-Z])/.test(t);
+  const hasG = /\d\s*(g|kg|KG|그램|킬로)(?![a-zA-Z])/.test(t);
+  if (hasMl && !hasG && volume) return volume;
+  if (hasG && !hasMl && weight) return weight;
+  // 액체 판정은 **카테고리 끝 이름**으로 한다 — 상품명 단어로 보면 "간장게장"·"레몬소스 포함 해초샐러드"가
+  //   액체로 잡혀 ml 를 물었다(실측). 카테고리 경로가 없을 때만 상품명 전체를 본다.
+  const pathPart = (t.match(/[^\s>]+(?:>[^\s>]+)+/) || [''])[0];
+  const leaf = pathPart ? (pathPart.split('>').pop() || '') : t;
+  const liquid = /음료|우유|두유|주스|에이드|커피|생수|탄산|소스|드레싱|간장|식초|오일|기름|시럽|액상|액젓|술|주류|와인|맥주|샴푸|린스|로션|토너|세제|섬유유연제|바디워시|클렌저|원액|엑기스|진액/.test(leaf)
+    && !/게장|샐러드|무침|젓갈|절임|장아찌|김치|조림|볶음/.test(leaf);
+  if (liquid && volume) return volume;
+  if (/영양제|비타민|유산균|오메가|건강기능|정제|캡슐/.test(t) && tablet) return tablet;
+  return weight || volume || opts[0];
+}
 
 /**
  * 추출 실패한 필수 옵션에 안전한 기본값을 반환한다.
@@ -1695,7 +1723,8 @@ export async function extractOptionsEnhanced(context: ProductContext): Promise<E
   if (choose1Opts.length > 0 && !choose1FilledFinal) {
     const choose1Names = choose1Opts.map(o => o.name).join('/');
     warnings.push(`택1 필수 옵션 '${choose1Names}' 중 하나도 추출할 수 없습니다.`);
-    const first = choose1Opts[0];
+    // 상품에 맞는 택1 옵션을 고른다 — 쌀에 용량(ml)을 묻던 문제(실측) 방지
+    const first = pickChoose1Fallback(choose1Opts, `${context.productName || ''} ${context.displayName || ''} ${context.categoryPath || ''}`);
     if (first.required) {
       // 단위형 택1 옵션: 무조건 숫자 "1" (텍스트+단위 → API 에러)
       const fallbackValue = first.unit ? '1' : '상세페이지 참조';

@@ -102,6 +102,11 @@ export default function BulkProductDetailPanel({
       return raw === null ? true : raw === '1';
     } catch { return true; }
   });
+  // 검수할 상품을 열면 미리보기를 **항상** 같이 연다 — 예전엔 한 번 끄면 그 상태가 저장돼
+  //   이후 상품마다 사람이 다시 눌러 켜야 했다(검수 = 글·이미지를 보는 일이라 기본이 열림이어야 한다).
+  useEffect(() => {
+    if (product?.uid) setMobilePreviewOpen(true);
+  }, [product?.uid]);
   const toggleMobilePreview = useCallback(() => {
     setMobilePreviewOpen(prev => {
       const next = !prev;
