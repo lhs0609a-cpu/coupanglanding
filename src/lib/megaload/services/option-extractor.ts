@@ -812,7 +812,7 @@ export function extractOptionsFromDetails(productName: string, details: Category
     const choose1Names = choose1Opts.map((o) => o.name).join('/');
     warnings.push(`택1 필수 옵션 '${choose1Names}' 중 하나도 추출할 수 없습니다.`);
     // 상품에 맞는 택1 옵션을 골라 기본값 추가 (등록 실패 방지 — 이 칸이 "직접 입력" 대상이 된다)
-    const first = pickChoose1Fallback(choose1Opts, `${productName} ${(details as { path?: string; categoryPath?: string })?.path || (details as { categoryPath?: string })?.categoryPath || ''}`);
+    const first = pickChoose1Fallback(choose1Opts, productName, (details as { path?: string })?.path || '');
     if (first.required) {
       // 단위형 택1 옵션: 무조건 숫자 "1" (텍스트+단위 → API 에러)
       const fallbackValue = first.unit ? '1' : '상세페이지 참조';
@@ -944,7 +944,7 @@ function validateUnitWeightPlausibility(
  * 예전엔 목록의 첫 항목을 기계적으로 골라, 쌀에 "개당 용량(ml)"을 입력하라고 했다(실측).
  * 원문의 단위 표기 → 상품 성질(액체/고체/정제) 순으로 판단하고, 모르면 중량을 우선한다.
  */
-function pickChoose1Fallback<T extends { name: string; unit?: string }>(opts: T[], text: string): T {
+function pickChoose1Fallback<T extends { name: string; unit?: string }>(opts: T[], text: string, categoryPath = ''): T {
   const t = String(text || '');
   const find = (re: RegExp) => opts.find((o) => re.test(o.name) || re.test(o.unit || ''));
   const weight = find(/중량|무게|^g$|^kg$/);
@@ -955,14 +955,24 @@ function pickChoose1Fallback<T extends { name: string; unit?: string }>(opts: T[
   const hasG = /\d\s*(g|kg|KG|그램|킬로)(?![a-zA-Z])/.test(t);
   if (hasMl && !hasG && volume) return volume;
   if (hasG && !hasMl && weight) return weight;
-  // 액체 판정은 **카테고리 끝 이름**으로 한다 — 상품명 단어로 보면 "간장게장"·"레몬소스 포함 해초샐러드"가
-  //   액체로 잡혀 ml 를 물었다(실측). 카테고리 경로가 없을 때만 상품명 전체를 본다.
-  const pathPart = (t.match(/[^\s>]+(?:>[^\s>]+)+/) || [''])[0];
-  const leaf = pathPart ? (pathPart.split('>').pop() || '') : t;
-  const liquid = /음료|우유|두유|주스|에이드|커피|생수|탄산|소스|드레싱|간장|식초|오일|기름|시럽|액상|액젓|술|주류|와인|맥주|샴푸|린스|로션|토너|세제|섬유유연제|바디워시|클렌저|원액|엑기스|진액/.test(leaf)
-    && !/게장|샐러드|무침|젓갈|절임|장아찌|김치|조림|볶음/.test(leaf);
+  // 판단 근거는 **카테고리 끝 두 단계 이름**(예: "드럼전용세제>젤형", "멸균우유>멸균 흰우유").
+  //   상품명 단어로 보면 "간장게장"·"레몬소스 포함 해초샐러드"가 액체로 잡혔고(실측),
+  //   경로를 공백으로 자르면 "클렌징 오일"이 "클렌징"만 남아 오일을 놓쳤다(실측). 경로가 없으면 상품명 전체.
+  const segs = String(categoryPath || '').split(/\s*>\s*/).filter(Boolean);
+  const leaf = segs.length >= 2 ? segs.slice(-2).join('>') : (segs[0] || t);
+  // 고체·분말·페이스트: 이름에 '샴푸·세제·커피·소스'가 있어도 중량(분말세제·샴푸바·캡슐커피·커피믹스·케첩 — 실측)
+  const solid = (/분말|파우더|가루|비누|샴푸바|헤어비누|캡슐|시트|티백|드립백|믹스|과탄산|정제|스틱|알갱이|고형|원두|건조|말린|케첩|마요네즈|물엿|조청|잼|스프레드|버터/.test(leaf)
+    || /분유/.test(leaf)
+    // 맨 끝 분류명이 고체면 상위 분류가 '우유·두유'여도 고체다("유아 우유/두유/치즈>유아치즈" — 실측)
+    || /치즈|밤$|멀티밤|패드/.test(segs[segs.length - 1] || '')) && !/액상/.test(leaf);
+  const liquid = !solid && (
+    /음료|우유|두유|주스|에이드|커피(?!.*(믹스|원두|캡슐))|생수|탄산|심층수|소스|드레싱|간장|쯔유|식초|오일|기름|윤활유|건성유|시럽|액상|액젓|술|주류|와인|맥주|막걸리|소주|청주|약주|사케|위스키|보드카|리큐르|증류주|샴푸|린스|컨디셔너|로션|토너|스킨|에센스|세럼|앰플|미스트|에멀젼|워터|밀크|향수|퍼퓸|코롱|세제|섬유유연제|바디워시|클렌저|원액|엑기스|진액|추출액|즙|육수|미림|맛술|요리주|생크림|휘핑크림|식염수|보존액|세정액|러브젤|쉐이빙/.test(leaf)
+    || /[가-힣]주$/.test(segs[segs.length - 1] || '')          // 복분자주·포도주·매실주
+    || /(올리브|카놀라|포도씨|해바라기씨?|현미|쌀눈|옥수수|아보카도|코코넛|대두|들|참|고추씨|아마씨|호두|땅콩|미강|식용)유/.test(leaf)
+  ) && !/게장|샐러드|무침|젓갈|절임|장아찌|김치|조림|볶음/.test(leaf);
+  if (solid && weight) return weight;
   if (liquid && volume) return volume;
-  if (/영양제|비타민|유산균|오메가|건강기능|정제|캡슐/.test(t) && tablet) return tablet;
+  if (/영양제|비타민|유산균|오메가|건강기능|정제|캡슐/.test(t + ' ' + leaf) && tablet) return tablet;
   return weight || volume || opts[0];
 }
 
@@ -1724,7 +1734,7 @@ export async function extractOptionsEnhanced(context: ProductContext): Promise<E
     const choose1Names = choose1Opts.map(o => o.name).join('/');
     warnings.push(`택1 필수 옵션 '${choose1Names}' 중 하나도 추출할 수 없습니다.`);
     // 상품에 맞는 택1 옵션을 고른다 — 쌀에 용량(ml)을 묻던 문제(실측) 방지
-    const first = pickChoose1Fallback(choose1Opts, `${context.productName || ''} ${context.displayName || ''} ${context.categoryPath || ''}`);
+    const first = pickChoose1Fallback(choose1Opts, `${context.productName || ''} ${context.displayName || ''}`, context.categoryPath || '');
     if (first.required) {
       // 단위형 택1 옵션: 무조건 숫자 "1" (텍스트+단위 → API 에러)
       const fallbackValue = first.unit ? '1' : '상세페이지 참조';
