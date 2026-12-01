@@ -246,9 +246,10 @@ function isJunkSourceName(name?: string | null): boolean {
     || s === 'NAVER' || s === 'Unknown';
 }
 
-/** 옵션 추출·기억의 기준이 되는 원본 상품명(로그인/에러 제목이면 노출명). 미리보기 요청과 같은 규칙. */
-function optSourceName(r: { gen: { originalName?: string | null } | null; edit: { displayName: string } }): string {
-  return (r.gen?.originalName && !isJunkSourceName(r.gen.originalName)) ? r.gen.originalName : r.edit.displayName;
+/** 옵션 기억·공유의 기준 — 네이버 원본 상품번호. 없으면 null(그 카드는 기억·공유하지 않는다). */
+function optSourceId(r: { gen: { sourceId?: string | number | null } | null }): string | null {
+  const id = r.gen?.sourceId;
+  return id != null && String(id).trim() ? `naver:${String(id).trim()}` : null;
 }
 
 /** 옵션 표시문자열(값+단위) — 오버라이드 전송/비교용. */
@@ -274,11 +275,11 @@ function unresolvedOptionInput(
 }
 
 /**
- * 직접 입력한 옵션값 기억 — 같은 원본 상품명 + 옵션명이면 다음 판에도 자동으로 채운다.
- * 같은 상품이 소싱에 몇 번이고 다시 들어온다(실측: 같은 참깨 상품 4회). 매번 묻지 않는다.
+ * 직접 입력한 옵션값 기억 — **같은 원본 상품(네이버 상품번호)** + 옵션명이면 다음 판에도 자동으로 채운다.
+ * ⚠️ 상품명으로 묶지 않는다: 이름이 같아도 판매처가 다르면 중량이 다를 수 있고, 틀린 중량은 잘못된 주문이다.
  * 이 PC 브라우저에만 남는다(localStorage). 쿠팡에 보내기 전 카드에서 그대로 보이므로 틀리면 고치면 된다.
  */
-const OPT_MEMORY_KEY = 'megaload.allinone.optionMemory.v1';
+const OPT_MEMORY_KEY = 'megaload.allinone.optionMemory.v2';
 const OPT_MEMORY_MAX = 3000;
 type OptMemory = Record<string, { value: string; unit?: string; at: number }>;
 function optProductKey(name: string): string {
@@ -1186,14 +1187,14 @@ export default function AllInOneRegisterPanel() {
         const mine = userOptRef.current.get(r.uid);
         const prevByName = new Map(r.edit.options.map((o) => [o.name, o]));
         const mem = loadOptMemory();
-        const pName = optSourceName(r);
+        const pId = optSourceId(r);
         const needSet = new Set(res2.needsInput || []);
         for (let k = 0; k < options.length; k++) {
           const o = options[k];
           const prevOpt = mine?.has(o.name) ? prevByName.get(o.name) : undefined;
           if (prevOpt && prevOpt.value.trim()) { options[k] = { ...o, value: prevOpt.value, unit: prevOpt.unit }; continue; }
-          if (needSet.has(o.name)) {
-            const m = mem[optMemKey(pName, o.name)];
+          if (needSet.has(o.name) && pId) {
+            const m = mem[optMemKey(pId, o.name)];
             if (m?.value) options[k] = { ...o, value: m.value, unit: m.unit };
           }
         }
@@ -1997,7 +1998,7 @@ export default function AllInOneRegisterPanel() {
   /**
    * 옵션 한 칸 수정. 값(value/unit)을 고치면:
    *   - 이 카드에서 "사람이 고친 옵션"으로 기억(카테고리를 바꿔 옵션칸이 다시 채워져도 유지)
-   *   - **같은 원본 상품명**의 다른 카드 중 같은 옵션이 아직 비었거나 기본값 그대로인 곳에 같이 채움
+   *   - **같은 원본 상품(네이버 상품번호)**의 다른 카드 중 같은 옵션이 아직 비었거나 기본값 그대로인 곳에 같이 채움
    *   - 브라우저에 기억 → 같은 상품이 다음에 또 들어와도 묻지 않음
    *   - 이 입력으로 막힌 칸이 다 풀렸으면 승인도 다시 켬(막힌 이유가 그것뿐이었으므로)
    */
@@ -2008,12 +2009,11 @@ export default function AllInOneRegisterPanel() {
       if (!src || !before) return prev;
       const after = { ...before, ...patch };
       const valueChanged = patch.value !== undefined || patch.unit !== undefined;
-      const pName = optSourceName(src);
-      const pKey = optProductKey(pName);
+      const pId = optSourceId(src);
       const remember: { productName: string; name: string; value: string; unit?: string }[] = [];
       const next = prev.map((r) => {
         const isSrc = r.uid === uid;
-        if (!isSrc && !(valueChanged && after.name && after.value.trim() && optProductKey(optSourceName(r)) === pKey)) return r;
+        if (!isSrc && !(valueChanged && pId && after.name && after.value.trim() && optSourceId(r) === pId)) return r;
         const op = optionPreviews.get(r.uid);
         let options: OptionField[];
         if (isSrc) {
@@ -2035,8 +2035,8 @@ export default function AllInOneRegisterPanel() {
         const reapprove = wasMissing && !nowMissing && isEligible(r.edit) && !r.gen?.needsReview;
         return { ...r, edit: { ...r.edit, options }, approved: reapprove ? true : r.approved };
       });
-      if (valueChanged && after.name && after.value.trim() && (optionPreviews.get(uid)?.needsInput || []).includes(after.name)) {
-        remember.push({ productName: pName, name: after.name, value: after.value, unit: after.unit });
+      if (pId && valueChanged && after.name && after.value.trim() && (optionPreviews.get(uid)?.needsInput || []).includes(after.name)) {
+        remember.push({ productName: pId, name: after.name, value: after.value, unit: after.unit });
       }
       rememberOptValues(remember);
       return next;
@@ -2317,9 +2317,12 @@ export default function AllInOneRegisterPanel() {
     const candidates = list.filter((r) => r.gen && r.status !== 'success');
     if (candidates.length === 0) return { error: '등록할 상품이 없습니다.' };
     // 하드 조건 통과분만 대상. 나머지는 검수를 포기해도 쿠팡이 받지 않는다.
-    const targets = candidates.filter((r) => isEligible(r.edit) && r.mainImages.length > 0);
+    // 필수옵션(중량·개수 등)이 아직 정해지지 않은 상품은 검수 생략이어도 **빼고** 올린다.
+    //   예전엔 억지 기본값(1g·1ml)이 그대로 나갔다 — 틀린 옵션은 곧 잘못 들어온 주문이다.
+    const targets = candidates.filter((r) => isEligible(r.edit) && r.mainImages.length > 0
+      && unresolvedOptionInput(r.edit, optionPreviews.get(r.uid)).length === 0);
     if (targets.length === 0) {
-      return { error: '카테고리코드·판매가(100원 이상)·대표이미지가 갖춰진 상품이 없습니다. 이 항목들은 검수를 건너뛰어도 쿠팡이 거절합니다.' };
+      return { error: '바로 올릴 수 있는 상품이 없습니다 — 카테고리코드·판매가(100원 이상)·대표이미지가 없거나, 중량·개수 같은 필수옵션을 직접 입력해야 하는 상품뿐입니다(빨간 옵션칸).' };
     }
     return {
       targets,
