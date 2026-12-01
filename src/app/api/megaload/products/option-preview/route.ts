@@ -16,6 +16,7 @@ import {
   buildOptionPreview, baseOptionNames, singleNoticeWeight,
   type OptionPreviewInput, type SourceHint,
 } from '@/lib/megaload/services/option-preview';
+import { planVariants } from '@/lib/megaload/services/source-variants';
 
 export type { OptionPreviewResult } from '@/lib/megaload/services/option-preview';
 
@@ -33,6 +34,7 @@ export async function POST(req: NextRequest) {
 
     // 원본(네이버) 단서 일괄 조회 — 실패해도 미리보기는 상품명만으로 계속한다(그땐 사람에게 묻는다).
     const hints = new Map<string, SourceHint>();
+    const rawOptions = new Map<string, unknown>();
     const sourceIds = [...new Set(products.map((p) => String(p.sourceId || '').trim()).filter((s) => /^\d+$/.test(s)))];
     if (sourceIds.length > 0) {
       try {
@@ -41,6 +43,7 @@ export async function POST(req: NextRequest) {
           .select('product_no, options:detail->options, notice:detail->notice')
           .in('product_no', sourceIds.slice(0, 500));
         for (const row of (data || []) as { product_no: string; options: unknown; notice: unknown }[]) {
+          rawOptions.set(String(row.product_no), row.options);
           hints.set(String(row.product_no), {
             baseOpts: baseOptionNames(row.options),
             noticeWeight: singleNoticeWeight(row.notice),
@@ -49,8 +52,32 @@ export async function POST(req: NextRequest) {
       } catch { /* 원본 조회 실패 — 상품명만으로 진행 */ }
     }
 
-    const results = await Promise.all(products.map((p) =>
-      buildOptionPreview(p, p.sourceId ? hints.get(String(p.sourceId)) : undefined)));
+    const results = await Promise.all(products.map(async (p) => {
+      const sid = p.sourceId ? String(p.sourceId) : '';
+      // 원본 옵션이 여러 개면 등록 경로(batch)와 같은 계산으로 옵션별 계획을 먼저 세운다.
+      if (sid && rawOptions.has(sid) && p.categoryCode) {
+        try {
+          const plan = await planVariants({
+            title: (p.productName || p.displayName || '').trim(),
+            categoryCode: String(p.categoryCode), categoryPath: p.categoryPath,
+            options: rawOptions.get(sid),
+            // 미리보기는 추가금만 돌려주고 판매가는 화면이 마진 비율로 환산한다 — 여기선 계산용 기준값.
+            sellingPrice: 10_000, sourcePrice: 10_000,
+          });
+          if (plan) {
+            return {
+              uid: p.uid, buyOptions: [], confidence: 1, warnings: [], needsInput: [],
+              variants: plan.variants.map((v) => ({
+                optionName: v.optionName, addPrice: v.addPrice,
+                values: (v.buyOptions || []).map((b) => `${b.name} ${b.value}${b.unit || ''}`).join(' · '),
+              })),
+              droppedOptions: plan.dropped,
+            };
+          }
+        } catch { /* 계획 실패 — 단일 경로로 */ }
+      }
+      return buildOptionPreview(p, sid ? hints.get(sid) : undefined);
+    }));
     return NextResponse.json({ results });
   } catch (err) {
     return NextResponse.json(

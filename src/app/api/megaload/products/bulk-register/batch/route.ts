@@ -10,6 +10,8 @@ import type { StoryBatchInput } from '@/lib/megaload/services/ai.service';
 import { logSystemError, logSystemWarn } from '@/lib/utils/system-log';
 // generateProductStoriesBatch 는 generateAiContent=true 일 때만 dynamic import — Gemini SDK 로드 비용 cold start 절감.
 import { buildProductPayload } from '@/lib/megaload/services/preflight-builder';
+import { planVariants, naverProductNoFromUrl } from '@/lib/megaload/services/source-variants';
+import { buildOptionPreview, baseOptionNames, singleNoticeWeight } from '@/lib/megaload/services/option-preview';
 import { normalizeCertifications, groundCertifications } from '@/lib/megaload/services/cert-normalizer';
 import { enqueueAutoReplication, enqueueSelectedReplication } from '@/lib/megaload/services/replication-enqueue';
 import type { Channel } from '@/lib/megaload/types';
@@ -315,6 +317,70 @@ interface ProductResult {
  *  - sh_product_images 저장
  *  - 부분 이미지 실패 허용
  */
+/**
+ * 등록 직전 구매옵션 확정(5.9). product 를 제자리에서 고친다(optionVariants / buyOptionValuesOverride).
+ * 반환 error 가 있으면 그 상품은 등록하지 않는다.
+ */
+async function resolveRegistrationOptions(
+  service: Awaited<ReturnType<typeof createServiceClient>>,
+  product: BatchProduct,
+): Promise<{ error?: string; note?: string }> {
+  if (product.optionVariants && product.optionVariants.length > 0) return {};   // 호출부가 이미 옵션별로 보냄
+  const naverNo = naverProductNoFromUrl(product.sourceUrl);
+  let src: { options: unknown; notice: unknown } | null = null;
+  if (naverNo) {
+    try {
+      const { data } = await service.from('sh_naver_sourcing_products')
+        .select('options:detail->options, notice:detail->notice')
+        .eq('product_no', naverNo)
+        .order('detail_at', { ascending: false, nullsFirst: false })
+        .limit(1);
+      const row = (data || [])[0] as { options: unknown; notice: unknown } | undefined;
+      if (row) src = row;
+    } catch (e) {
+      console.warn('[batch] 네이버 원본 조회 실패 — 상품명만으로 확정 시도:', e instanceof Error ? e.message : e);
+    }
+  }
+  const title = product.sourceName || product.name;
+
+  // ① 옵션별 등록
+  if (src) {
+    const plan = await planVariants({
+      title, categoryCode: product.categoryCode, categoryPath: product.categoryPath,
+      options: src.options, sellingPrice: product.sellingPrice, sourcePrice: product.sourcePrice,
+    });
+    if (plan) {
+      product.optionVariants = plan.variants.map(({ addPrice: _a, ...v }) => v);
+      console.log(`[batch] 옵션별 등록 ${plan.variants.length}개: ${plan.variants.map((v) => `${v.optionName}=${(v.buyOptions || []).map((b) => `${b.value}${b.unit || ''}`).join('/')}@${v.salePrice}`).join(' | ')}`);
+      return plan.dropped.length > 0
+        ? { note: `원본 옵션 중 ${plan.dropped.length}개는 중량·개수를 확정 못 해 빼고 등록(${plan.dropped.slice(0, 3).map((d) => d.optionName).join(', ')}${plan.dropped.length > 3 ? ' 외' : ''})` }
+        : {};
+    }
+  }
+
+  // ② 단일 등록 — 미리보기와 같은 함수로 확정
+  const prev = await buildOptionPreview(
+    {
+      uid: product.uid || product.productCode, categoryCode: product.categoryCode,
+      productName: title, displayName: product.name, categoryPath: product.categoryPath,
+      tags: product.tags, sourceId: naverNo || undefined,
+    },
+    src ? { baseOpts: baseOptionNames(src.options), noticeWeight: singleNoticeWeight(src.notice) } : undefined,
+  );
+  const ov: Record<string, string> = { ...(product.buyOptionValuesOverride || {}) };
+  for (const nm of prev.sourceFilled || []) {
+    if (ov[nm]?.trim()) continue;
+    const o = prev.buyOptions.find((b) => b.name === nm);
+    if (o) ov[nm] = `${o.value}${o.unit || ''}`;
+  }
+  const missing = (prev.needsInput || []).filter((n) => !ov[n]?.trim());
+  if (missing.length > 0) {
+    return { error: `필수옵션 확정 불가(${missing.join(', ')}) — 상품명·원본 옵션·고시 어디서도 하나로 정해지지 않아 등록하지 않았습니다(임시값 등록 방지).` };
+  }
+  if (Object.keys(ov).length > 0) product.buyOptionValuesOverride = ov;
+  return (prev.sourceFilled?.length ?? 0) > 0 ? { note: `원본에서 ${prev.sourceFilled!.join('·')} 확정` } : {};
+}
+
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
@@ -872,6 +938,25 @@ export async function POST(req: NextRequest) {
         const detail = `인증 grounding 오류: ${e instanceof Error ? e.message : String(e)}`;
         console.warn(`[batch] ${detail} (NOT_REQUIRED 유지)`);
         certWarnings.push({ productCode: product.productCode, detail, allFailed: true });
+      }
+
+      // 5.9 구매옵션 확정 — 모든 등록 경로(수동등록·올인원) 공통. ⚠️ 정확성 최우선: 틀린 중량·개수는 오주문이다.
+      //   ① 네이버 원본에 옵션이 여러 개면 옵션마다 자기 중량·개수·가격으로 **옵션별 아이템** 등록
+      //   ② 단일이면 상품명 → 원본 기본옵션명/고시(하나로 확정될 때만) 순으로 채운다
+      //   ③ 그래도 필수옵션을 못 정하면 **등록하지 않는다** — 예전엔 1g·1ml 같은 억지 기본값이 그대로 나갔다.
+      {
+        const optionGate = await resolveRegistrationOptions(serviceClient, product);
+        if (optionGate.error) {
+          return {
+            uid: product.uid, productCode: product.productCode, name: product.name,
+            success: false, error: optionGate.error, duration: Date.now() - productStart, brandWarning,
+            detailedError: {
+              message: optionGate.error, category: 'attribute', step: '구매옵션 확정',
+              suggestion: '원본에서 중량·개수를 하나로 확정할 수 없었습니다. 검수 화면의 옵션칸에 실제 값을 입력한 뒤 다시 등록하세요.',
+            },
+          };
+        }
+        if (optionGate.note) brandWarning = brandWarning ? `${brandWarning} · ${optionGate.note}` : optionGate.note;
       }
 
       // 6~9. 공유 빌더로 페이로드 빌드 (옵션 추출, 고시정보, 아이템위너 방지 포함)

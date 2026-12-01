@@ -22,6 +22,13 @@ export interface OptionPreviewResult {
    * 서버 등록 경로는 상품명만 다시 보므로, 클라이언트가 이 값들을 반드시 override 로 보내야 한다.
    */
   sourceFilled?: string[];
+  /**
+   * 원본 옵션이 여러 개라 **옵션별로** 등록되는 경우 그 계획(등록 경로와 같은 계산).
+   * 있으면 단일 옵션칸(needsInput)은 쓰지 않는다. addPrice 는 원본 추가금 — 판매가는 마진 비율로 환산.
+   */
+  variants?: { optionName: string; addPrice: number; values: string }[];
+  /** 옵션별 등록에서 확정 못 해 빠지는 원본 옵션 */
+  droppedOptions?: { optionName: string; reason: string }[];
 }
 
 /** 원본 상품에서 뽑은 보충 단서 */
@@ -81,7 +88,7 @@ export function singleNoticeWeight(notice: unknown): string | null {
  *   ⚠️ '개당 중량/개당 용량'(농산물·식품에서 쿠팡윙이 실제 값을 요구) 은 제외 대상이 아니다 —
  *      이름에 '수량/개수'가 없으므로 아래 정규식에 걸리지 않아 그대로 차단 유지된다.
  */
-function isCountLikeOption(name: string): boolean {
+export function isCountLikeOption(name: string): boolean {
   return /수량|개수|갯수|입수/.test(name) && !/중량|용량|무게|부피/.test(name);
 }
 
@@ -91,7 +98,7 @@ function isCountLikeOption(name: string): boolean {
  *     `택1 필수 옵션 '개당 용량/개당 중량' 중 하나도 추출할 수 없습니다`.
  * 단, 순수 수량/개수 옵션은 기본값 1개로 등록해도 되므로 차단 목록에서 뺀다.
  */
-function placeholderOptionNames(warnings: string[]): string[] {
+export function placeholderOptionNames(warnings: string[]): string[] {
   const names = new Set<string>();
   for (const w of warnings) {
     if (!/기본값|추출할 수 없/.test(w)) continue;
@@ -124,7 +131,7 @@ export interface OptionPreviewInput {
 }
 
 /** 개수 표기(2 이상이면 검산 대상). 단위 앞 숫자만 본다 — g/kg 같은 중량 숫자는 제외된다. */
-const COUNT_RE = /(\d+)\s*(?:마리|봉지|봉|팩|개입|개|입|구|포|병|캔|장|매|통|박스|box|세트|set|ea|EA|p|P)(?![a-zA-Z가-힣])/g;
+export const COUNT_RE = /(\d+)\s*(?:마리|봉지|봉|팩|개입|개|입|구|포|병|캔|장|매|통|박스|box|세트|set|ea|EA|p|P)(?![a-zA-Z가-힣])/g;
 
 type Extracted = Awaited<ReturnType<typeof extractOptionsEnhanced>>;
 const optValue = (x: Extracted, nm: string): string | null => {
@@ -152,6 +159,8 @@ export async function buildOptionPreview(p: OptionPreviewInput, hint?: SourceHin
     let needsInput = placeholderOptionNames(ext.warnings);
     let sourceFilled: string[] | undefined;
 
+    // 다른 상품(사은품·끼워팔기)이 기본가 옵션으로 걸려 있으면 근거로 쓰지 않는다.
+    if (hint) hint = { ...hint, baseOpts: hint.baseOpts.filter((o) => relatedToTitle(o, name)) };
     if (needsInput.length > 0 && hint) {
       // 출처별 시도: 기본가 옵션명 각각(5개 이하일 때만) + 고시 단일 중량.
       const baseTries = hint.baseOpts.length <= 5 ? hint.baseOpts : [];
@@ -188,6 +197,51 @@ export async function buildOptionPreview(p: OptionPreviewInput, hint?: SourceHin
         if (sourceFilled.length === 0) sourceFilled = undefined;
       }
     }
+    // 상품명이 말하는 값과 **기본가 옵션**이 말하는 값이 다르면 기본가 옵션이 맞다 — 판매가가 그 옵션의 값이다.
+    //   예: 상품명 "참깨 1kg", 기본가(추가금 0원) 옵션 "참깨 500g" → 이 가격에 파는 건 500g.
+    //   기본가 옵션이 여러 개인데 서로 다른 값이면 무엇을 파는지 모른다 → 사람에게 묻는다.
+    if (hint && hint.baseOpts.length > 0 && hint.baseOpts.length <= 5 && needsInput.length === 0) {
+      const baseRuns = await Promise.all(hint.baseOpts.map(async (bo) => {
+        const e3 = await run(bo);
+        return { name: bo, ext: e3, need: placeholderOptionNames(e3.warnings) };
+      }));
+      const corrected: string[] = [];
+      for (const b of ext.buyOptions) {
+        const countLike = isCountLikeOption(b.name);
+        const vals = baseRuns.map((r) => {
+          if (r.need.includes(b.name)) return null;
+          // 개수는 옵션명에 개수 표기가 실제로 있을 때만 근거로 본다(없으면 추출기 기본값 1 이라 근거가 아니다).
+          if (countLike && [...r.name.matchAll(COUNT_RE)].length === 0) return null;
+          return optValue(r.ext, b.name);
+        });
+        const known = vals.filter((v): v is string => !!v);
+        if (known.length === 0) continue;                 // 기본가 옵션이 이 항목을 말하지 않음 — 상품명 값 유지
+        const titleVal = `${b.value}${b.unit || ''}`;
+        const allSame = known.every((v) => v === known[0]);
+        if (!allSame || known.length !== baseRuns.length) {
+          // 기본가 옵션끼리 값이 갈림(또는 일부만 말함) → 확정 불가
+          if (!countLike && !needsInput.includes(b.name)) needsInput.push(b.name);
+          continue;
+        }
+        if (known[0] !== titleVal) {
+          const src = baseRuns[0].ext.buyOptions.find((x) => x.name === b.name)!;
+          b.value = src.value;
+          b.unit = src.unit;
+          corrected.push(b.name);
+        }
+      }
+      if (corrected.length > 0) sourceFilled = [...new Set([...(sourceFilled || []), ...corrected])];
+    }
+    // 최종 검산 — 상품명·기본가 옵션·고시 원문과 개당 중량×수량이 맞아야 한다. 안 맞으면 묻는다.
+    if (needsInput.length === 0) {
+      const evidence = [name, ...(hint?.baseOpts || []), hint?.noticeWeight || ''].join(' ');
+      const qerr = validateQuantity(evidence, ext.buyOptions);
+      if (qerr) {
+        const wName = ext.buyOptions.find((b) => /중량|용량|무게/.test(b.name) && !isCountLikeOption(b.name))?.name;
+        if (wName) { needsInput.push(wName); ext.warnings.push(`수량 검산 실패: ${qerr}`); }
+        if (sourceFilled) sourceFilled = sourceFilled.filter((n) => n !== wName);
+      }
+    }
     return {
       uid: p.uid,
       buyOptions: ext.buyOptions,
@@ -205,3 +259,68 @@ export async function buildOptionPreview(p: OptionPreviewInput, hint?: SourceHin
     };
   }
 }
+
+// ── 수량 검산 ────────────────────────────────────────────────────────────
+// 추출기는 "4kg (2kgx2개포장)" 을 개당 4kg × 2개(=8kg)로, "5kgX2" 를 5kg × 1개로 읽는 등
+// 총량과 묶음을 섞는 경우가 있다(실측). 등록값(개당 중량 × 수량)이 원문이 말하는 양과 맞는지 확인한다.
+//   R1 개당 중량은 원문에 실제로 적힌 중량이어야 한다
+//   R2 개당 중량 × 수량은 원문이 말하는 총량(단독 표기 또는 "a x n" 의 곱) 중 하나여야 한다
+//   R3 원문에 "a x n"(a=개당 중량)이 있으면 수량은 n 이어야 한다
+const Q_UNIT: Record<string, number> = { mg: 0.001, g: 1, kg: 1000, ml: 1, l: 1000 };
+function qNorm(n: string, u: string): number | null {
+  const f = Q_UNIT[u.toLowerCase()];
+  const v = parseFloat(n.replace(',', '.'));
+  return f != null && isFinite(v) ? Math.round(v * f * 1000) / 1000 : null;
+}
+export function validateQuantity(text: string, buyOptions: { name: string; value: string; unit?: string }[]): string | null {
+  const wOpt = buyOptions.find((b) => /중량|용량|무게/.test(b.name) && !isCountLikeOption(b.name));
+  if (!wOpt) return null;
+  let w: number | null = null;
+  if (String(wOpt.unit || '').trim()) w = qNorm(String(wOpt.value), String(wOpt.unit).trim());
+  else {
+    const mm = String(wOpt.value).trim().toLowerCase().match(/^(\d+(?:[.,]\d+)?)\s*(kg|mg|g|ml|l)$/);
+    if (mm) w = qNorm(mm[1], mm[2]);
+  }
+  if (w == null) return null;   // 단위형이 아님(STRING 등) — 검산 대상 아님
+  const cOpt = buyOptions.find((b) => isCountLikeOption(b.name));
+  const c = cOpt ? parseInt(String(cOpt.value), 10) || 1 : 1;
+  const t = String(text || '').toLowerCase();
+  const singles = [...t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|mg|g|ml|l)(?![a-wyz])/g)].map((m) => qNorm(m[1], m[2])).filter((x): x is number => x != null);
+  if (singles.length === 0) return null;  // 원문에 중량이 없으면(다른 출처에서 온 값) 여기선 판단하지 않는다
+  const pairs: [number, number][] = [];
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|mg|g|ml|l)\s*\)?\s*[x×*]\s*(\d+)/g)) {
+    const a = qNorm(m[1], m[2]); if (a != null) pairs.push([a, parseInt(m[3], 10)]);
+  }
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|mg|g|ml|l)\s*[,/]?\s*(\d+)\s*(개|봉|팩|병|입|박스|포|캔)/g)) {
+    const a = qNorm(m[1], m[2]); if (a != null) pairs.push([a, parseInt(m[3], 10)]);
+  }
+  if (!singles.includes(w)) return `개당 중량 ${w}이(가) 원문에 없음`;
+  const totals = new Set<number>([...singles, ...pairs.map(([a, n]) => Math.round(a * n * 1000) / 1000)]);
+  if (!totals.has(Math.round(w * c * 1000) / 1000)) return `개당 ${w} × ${c}개가 원문의 어떤 양과도 맞지 않음`;
+  const bound = pairs.filter(([a, n]) => a === w && n > 1);
+  if (bound.length > 0 && !bound.some(([, n]) => n === c)) return `원문은 ${w} × ${bound.map(([, n]) => n).join('/')}인데 수량 ${c}`;
+  return null;
+}
+
+/** 옵션명의 단어(한글·영문 2자 이상, 숫자·단위 제외) */
+function words(s: string): string[] {
+  return (String(s).toLowerCase().replace(/\d+(?:\.\d+)?\s*(kg|g|ml|l|개|봉|팩|입|박스|box|세트|x)?/gi, ' ').match(/[가-힣a-z]{2,}/g) || [])
+    .filter((w) => !/^(국산|국내산|수입|중국산|햇|년산|프리미엄|특|상|용기|봉투|지퍼백|파우치|할인|무료배송|선택|옵션|구성|추가|증정)$/.test(w));
+}
+/**
+ * 옵션이 이 상품의 것인가 — 옵션명 단어 중 하나라도 상품명에 들어 있으면 관련.
+ * 단어가 없는 옵션("4kg", "1kg x 2봉")은 크기 선택이므로 관련으로 본다.
+ */
+export function relatedToTitle(optionName: string, title: string): boolean {
+  const ws = words(optionName);
+  if (ws.length === 0) return true;
+  const t = String(title).toLowerCase().replace(/\s+/g, '');
+  // 옵션 단어의 3글자 조각(2글자 단어는 그대로) 중 하나라도 상품명에 있으면 같은 상품으로 본다.
+  //   "서리태콩" ↔ "볶은서리태" 는 관련, "땡큐미역" ↔ "잡곡굴비…" 나 "대마종자유" ↔ "햄프씨드 대마씨" 는 무관.
+  return ws.some((w) => {
+    if (w.length <= 2) return t.includes(w);
+    for (let i = 0; i + 3 <= w.length; i++) if (t.includes(w.slice(i, i + 3))) return true;
+    return false;
+  });
+}
+

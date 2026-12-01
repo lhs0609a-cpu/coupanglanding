@@ -3965,6 +3965,27 @@ export default function AllInOneRegisterPanel() {
                   {op?.ambiguous && (
                     <p className="text-[10px] text-amber-600">택1 상품 — 값 확인 필요{op.optionCandidates?.length ? `: ${op.optionCandidates.map((c) => `${c.name}(${c.candidates.join('/')})`).join(', ')}` : ''}</p>
                   )}
+                  {op?.variants && op.variants.length > 0 && (() => {
+                    // 판매가는 원가 대비 마진 비율을 옵션 추가금에도 그대로 적용한다(등록 서버와 같은 식).
+                    const src = Number(g?.sourcePrice) || 0;
+                    const sell = Number(e.sellingPrice) || 0;
+                    const priceOf = (add: number) => (src > 0 && sell > 0 ? Math.ceil(((src + add) * (sell / src)) / 10) * 10 : null);
+                    return (
+                      <div className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 space-y-0.5">
+                        <p className="text-[10px] font-semibold text-emerald-800">원본 옵션 {op.variants.length}개를 쿠팡에도 옵션별로 등록합니다 — 중량·개수는 각 옵션명에서 확정</p>
+                        {op.variants.map((v) => (
+                          <p key={v.optionName} className="text-[10px] text-emerald-900 flex justify-between gap-2">
+                            <span className="truncate">{v.optionName} <span className="text-emerald-700">→ {v.values}</span></span>
+                            <span className="shrink-0 tabular-nums">{priceOf(v.addPrice)?.toLocaleString() ?? '-'}원</span>
+                          </p>
+                        ))}
+                        {(op.droppedOptions?.length ?? 0) > 0 && (
+                          <p className="text-[10px] text-amber-700">확정 못 해 빼는 옵션 {op.droppedOptions!.length}개: {op.droppedOptions!.slice(0, 4).map((d) => `${d.optionName}(${d.reason})`).join(', ')}{op.droppedOptions!.length > 4 ? ' 외' : ''}</p>
+                        )}
+                        <p className="text-[10px] text-gray-500">아래 단일 옵션칸 값은 옵션별 등록에는 쓰이지 않습니다.</p>
+                      </div>
+                    );
+                  })()}
                   {(op?.sourceFilled?.length ?? 0) > 0 && (
                     <p className="text-[10px] text-emerald-700">상품명에 없던 {op!.sourceFilled!.join('·')}을(를) 원본 기본옵션명에서 찾아 채웠습니다 — 맞는지만 확인하세요.</p>
                   )}

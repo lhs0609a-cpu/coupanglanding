@@ -190,8 +190,10 @@ export async function buildProductPayload(params: BuildPayloadParams): Promise<B
     for (const opt of extracted.buyOptions) {
       const picked = product.buyOptionValuesOverride[opt.name];
       if (picked != null && picked !== '') {
-        opt.value = picked;
-        opt.unit = undefined;
+        // "1000g"·"1.5kg" 처럼 숫자+단위면 단위를 살려 둔다 — 버리면 빌더가 카테고리 첫 단위(kg 등)를
+        // 붙여 "1000kg" 가 될 수 있다. 단위가 없는 값(농산물 STRING 등)은 예전처럼 그대로.
+        const m = String(picked).trim().match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z가-힣㎖ℓ]+)$/);
+        if (m) { opt.value = m[1]; opt.unit = m[2]; } else { opt.value = picked; opt.unit = undefined; }
       }
     }
     // ⚠️ 추출 결과에 **행이 없는** 옵션에 사용자가 값을 직접 입력한 경우(추출 완전실패·택1 그룹 등)

@@ -116,6 +116,10 @@ export interface OptionVariant {
   barcode?: string;
   sku?: string;            // 개별 SKU (없으면 자동 생성)
   mainImageUrls?: string[];  // 옵션별 대표이미지 (없으면 공통 사용)
+  /** 이 옵션 **자신의** 구매옵션 값(중량·개수 등). 있으면 아이템별 attributes 를 따로 만든다. */
+  buyOptions?: ExtractedBuyOption[];
+  /** 이 옵션의 총 수량(unitCount). 없으면 상품 공통값. */
+  unitCount?: number;
 }
 
 export interface BuildCoupangPayloadParams {
@@ -504,238 +508,254 @@ export function buildCoupangProductPayload(
   //       metaAttributes(buildAttributes 폴백값)보다 우선해야 함!
   //       이전 버그: buildAttributes()가 "상세페이지 참조" 폴백 먼저 채움
   //       → alreadyExists 체크로 정확한 추출값 버림 → API 에러
-  const metaAttributes = buildAttributes(attributeMeta, attributeValues);
+  /**
+   * 구매옵션 값 → 쿠팡 attributes. 옵션별 등록(optionVariants)에서는 **아이템마다** 자기 중량·개수로
+   * 따로 계산해야 한다 — 예전엔 대표 1벌을 모든 아이템이 공유해서 300g/1kg 옵션이 같은 중량으로 올라갈 뻔했다.
+   */
+  const computeAttributes = (extractedBuyOptions: ExtractedBuyOption[] | undefined) => {
+    const metaAttributes = buildAttributes(attributeMeta, attributeValues);
 
-  // ⚠️ attributeMeta 비어있으면 경고 (구매옵션 미전송 → API 에러 가능)
-  if (!attributeMeta || attributeMeta.length === 0) {
-    console.error(`[payload-builder] 🚨 attributeMeta 비어있음! 카테고리=${categoryCode} → 구매옵션/필수속성 미전송 → API 에러 가능`);
-  } else if (metaAttributes.length === 0) {
-    const exposedCount = attributeMeta.filter(a => a.exposed === 'EXPOSED').length;
-    const mandatoryCount = attributeMeta.filter(a => a.required).length;
-    console.error(`[payload-builder] 🚨 buildAttributes 결과 0개! meta=${attributeMeta.length}개(EXPOSED=${exposedCount}, MANDATORY=${mandatoryCount}) → 필터링 로직 확인 필요`);
-  }
+    // ⚠️ attributeMeta 비어있으면 경고 (구매옵션 미전송 → API 에러 가능)
+    if (!attributeMeta || attributeMeta.length === 0) {
+      console.error(`[payload-builder] 🚨 attributeMeta 비어있음! 카테고리=${categoryCode} → 구매옵션/필수속성 미전송 → API 에러 가능`);
+    } else if (metaAttributes.length === 0) {
+      const exposedCount = attributeMeta.filter(a => a.exposed === 'EXPOSED').length;
+      const mandatoryCount = attributeMeta.filter(a => a.required).length;
+      console.error(`[payload-builder] 🚨 buildAttributes 결과 0개! meta=${attributeMeta.length}개(EXPOSED=${exposedCount}, MANDATORY=${mandatoryCount}) → 필터링 로직 확인 필요`);
+    }
 
-  // extractedBuyOptions로 metaAttributes 값 교체
-  // 추출값이 있는 속성만 마킹 (택1 그룹 처리에 사용)
-  const extractedAttrNames = new Set<string>();
-  if (extractedBuyOptions) {
-    for (const opt of extractedBuyOptions) {
-      if (!opt.value) continue;
+    // extractedBuyOptions로 metaAttributes 값 교체
+    // 추출값이 있는 속성만 마킹 (택1 그룹 처리에 사용)
+    const extractedAttrNames = new Set<string>();
+    if (extractedBuyOptions) {
+      for (const opt of extractedBuyOptions) {
+        if (!opt.value) continue;
 
-      // 쿠팡 공식 스펙: NUMBER 타입 attributeValueName = "숫자+단위" 형식 필수
-      //   예: "90정" (O), "1개" (O), "200ml" (O), "90" (X — 단위 누락)
-      //   ⚠️ 단위는 반드시 usableUnits 배열 안에 있어야 유효!
-      //      basicUnit이 usableUnits에 없으면 사용 불가 (검증 에러 발생)
-      //
-      //   STRING 타입: 자유 텍스트. 단위 부착 금지 (basicUnit="없음" 같은 ENUM-text
-      //   sentinel이 함께 들어오면 "17없음" anomaly 생성됨).
-      let attrValue: string;
+        // 쿠팡 공식 스펙: NUMBER 타입 attributeValueName = "숫자+단위" 형식 필수
+        //   예: "90정" (O), "1개" (O), "200ml" (O), "90" (X — 단위 누락)
+        //   ⚠️ 단위는 반드시 usableUnits 배열 안에 있어야 유효!
+        //      basicUnit이 usableUnits에 없으면 사용 불가 (검증 에러 발생)
+        //
+        //   STRING 타입: 자유 텍스트. 단위 부착 금지 (basicUnit="없음" 같은 ENUM-text
+        //   sentinel이 함께 들어오면 "17없음" anomaly 생성됨).
+        let attrValue: string;
 
-      // 매칭되는 attributeMeta 찾기 (단위 정보 참조)
-      const matchedMeta = attributeMeta?.find(m => m.attributeTypeName === opt.name)
-        || attributeMeta?.find(m => normalizeAttrName(m.attributeTypeName) === normalizeAttrName(opt.name));
+        // 매칭되는 attributeMeta 찾기 (단위 정보 참조)
+        const matchedMeta = attributeMeta?.find(m => m.attributeTypeName === opt.name)
+          || attributeMeta?.find(m => normalizeAttrName(m.attributeTypeName) === normalizeAttrName(opt.name));
 
-      // STRING dataType: 단위 부착 절대 금지 (농산물/수산물 중량 등 basicUnit="없음")
-      const isStringType = matchedMeta?.dataType === 'STRING';
-      // basicUnit="없음" 은 literal sentinel — 단위 없음을 의미. 부착하면 UI "17없음" anomaly.
-      const basicIsSentinel = matchedMeta?.basicUnit === '없음' || matchedMeta?.basicUnit === '없음 ';
+        // STRING dataType: 단위 부착 절대 금지 (농산물/수산물 중량 등 basicUnit="없음")
+        const isStringType = matchedMeta?.dataType === 'STRING';
+        // basicUnit="없음" 은 literal sentinel — 단위 없음을 의미. 부착하면 UI "17없음" anomaly.
+        const basicIsSentinel = matchedMeta?.basicUnit === '없음' || matchedMeta?.basicUnit === '없음 ';
 
-      if (!isStringType && (opt.unit || (matchedMeta?.basicUnit && !basicIsSentinel) || (matchedMeta?.usableUnits && matchedMeta.usableUnits.length > 0))) {
-        // 단위형: 숫자 추출 후 유효 단위 부착
-        const numMatch = opt.value.match(/(\d+(?:\.\d+)?)/);
-        const numStr = numMatch ? numMatch[1] : '1';
+        if (!isStringType && (opt.unit || (matchedMeta?.basicUnit && !basicIsSentinel) || (matchedMeta?.usableUnits && matchedMeta.usableUnits.length > 0))) {
+          // 단위형: 숫자 추출 후 유효 단위 부착
+          const numMatch = opt.value.match(/(\d+(?:\.\d+)?)/);
+          const numStr = numMatch ? numMatch[1] : '1';
 
-        // usableUnits이 진짜 유효 단위 목록 — basicUnit은 usableUnits에 포함된 경우만 유효
-        const usable = matchedMeta?.usableUnits || [];
-        const basic = matchedMeta?.basicUnit || '';
-        const basicIsValid = basic && !basicIsSentinel && usable.includes(basic);
+          // usableUnits이 진짜 유효 단위 목록 — basicUnit은 usableUnits에 포함된 경우만 유효
+          const usable = matchedMeta?.usableUnits || [];
+          const basic = matchedMeta?.basicUnit || '';
+          const basicIsValid = basic && !basicIsSentinel && usable.includes(basic);
 
-        let unit = '';
-        if (opt.unit && usable.includes(opt.unit)) {
-          // 1순위: 추출된 단위가 usableUnits에 있으면 그대로 사용
-          unit = opt.unit;
-        } else if (opt.unit && basicIsValid && opt.unit === basic) {
-          // 2순위: 추출된 단위 = basicUnit이고 basicUnit이 유효하면 사용
-          unit = basic;
-        } else if (usable.length > 0) {
-          // 3순위: usableUnits 첫 번째 사용 (가장 안전)
-          unit = usable[0];
-        } else if (basic && !basicIsSentinel) {
-          // 4순위: usableUnits 없으면 basicUnit 사용 (레거시 카테고리, sentinel 제외)
-          unit = basic;
-        } else if (opt.unit) {
-          // 5순위: API 메타에 단위 정보 전혀 없으면 로컬 JSON 단위 사용
-          unit = opt.unit;
+          let unit = '';
+          // 0순위: 단위가 허용 목록에 없지만 환산 가능한 경우(g↔kg, ml↔L) — 숫자를 바꿔 허용 단위로 맞춘다.
+          //   예전엔 아래 3순위로 떨어져 숫자는 그대로, 단위만 usable[0] 이 붙었다 → "1000g" 이 "1000kg" 가 될 수 있었다.
+          let numOut = numStr;
+          const conv = opt.unit && !usable.includes(opt.unit) ? convertToUsableUnit(Number(numStr), opt.unit, usable) : null;
+          if (conv) {
+            unit = conv.unit;
+            numOut = conv.value;
+          } else if (opt.unit && usable.includes(opt.unit)) {
+            // 1순위: 추출된 단위가 usableUnits에 있으면 그대로 사용
+            unit = opt.unit;
+          } else if (opt.unit && basicIsValid && opt.unit === basic) {
+            // 2순위: 추출된 단위 = basicUnit이고 basicUnit이 유효하면 사용
+            unit = basic;
+          } else if (usable.length > 0) {
+            // 3순위: usableUnits 첫 번째 사용 (가장 안전)
+            unit = usable[0];
+          } else if (basic && !basicIsSentinel) {
+            // 4순위: usableUnits 없으면 basicUnit 사용 (레거시 카테고리, sentinel 제외)
+            unit = basic;
+          } else if (opt.unit) {
+            // 5순위: API 메타에 단위 정보 전혀 없으면 로컬 JSON 단위 사용
+            unit = opt.unit;
+          }
+
+          attrValue = unit ? `${numOut}${unit}` : numOut;
+        } else {
+          // STRING dataType 또는 단위 정보 없음 → 추출값 그대로 (자유 텍스트)
+          attrValue = opt.value;
         }
 
-        attrValue = unit ? `${numStr}${unit}` : numStr;
-      } else {
-        // STRING dataType 또는 단위 정보 없음 → 추출값 그대로 (자유 텍스트)
-        attrValue = opt.value;
-      }
-
-      // 이미 metaAttributes에 존재하면 → 폴백값을 추출값으로 교체
-      // 0차: 학습된 alias 우선 (DB 에 누적된 buyOption ↔ 쿠팡 attribute 매핑)
-      let existingIdx = -1;
-      const aliases = params.attributeAliases || [];
-      if (aliases.length > 0) {
-        const aliasMatch = aliases.find(a =>
-          a.buyOptionName === opt.name
-          && (a.buyOptionUnit || '') === (opt.unit || ''),
-        ) || aliases.find(a => a.buyOptionName === opt.name);
-        if (aliasMatch) {
-          existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === aliasMatch.attributeTypeName);
-          if (existingIdx >= 0) {
-            console.log(`[payload-builder] buyOption alias 매칭: "${opt.name}" → API명 "${aliasMatch.attributeTypeName}"`);
+        // 이미 metaAttributes에 존재하면 → 폴백값을 추출값으로 교체
+        // 0차: 학습된 alias 우선 (DB 에 누적된 buyOption ↔ 쿠팡 attribute 매핑)
+        let existingIdx = -1;
+        const aliases = params.attributeAliases || [];
+        if (aliases.length > 0) {
+          const aliasMatch = aliases.find(a =>
+            a.buyOptionName === opt.name
+            && (a.buyOptionUnit || '') === (opt.unit || ''),
+          ) || aliases.find(a => a.buyOptionName === opt.name);
+          if (aliasMatch) {
+            existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === aliasMatch.attributeTypeName);
+            if (existingIdx >= 0) {
+              console.log(`[payload-builder] buyOption alias 매칭: "${opt.name}" → API명 "${aliasMatch.attributeTypeName}"`);
+            }
           }
         }
-      }
-      // 1차: 정확히 일치
-      if (existingIdx < 0) {
-        existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === opt.name);
-      }
-      // 2차: 정규화 매칭 (택1 제거, 공백 정리, 수량↔총 수량 등)
-      if (existingIdx < 0) {
-        const normalizedOpt = normalizeAttrName(opt.name);
-        existingIdx = metaAttributes.findIndex(a => normalizeAttrName(a.attributeTypeName) === normalizedOpt);
+        // 1차: 정확히 일치
+        if (existingIdx < 0) {
+          existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === opt.name);
+        }
+        // 2차: 정규화 매칭 (택1 제거, 공백 정리, 수량↔총 수량 등)
+        if (existingIdx < 0) {
+          const normalizedOpt = normalizeAttrName(opt.name);
+          existingIdx = metaAttributes.findIndex(a => normalizeAttrName(a.attributeTypeName) === normalizedOpt);
+          if (existingIdx >= 0) {
+            console.log(`[payload-builder] buyOption 이름 정규화 매칭: "${opt.name}" → API명 "${metaAttributes[existingIdx].attributeTypeName}"`);
+          }
+        }
+        // 3차: 단위 기반 fallback — 쿠팡 라이브 API 가 우리 로컬 buyOption 이름과 다른 이름을 쓸 때 (예: "개당 중량" vs "내용량(g)")
+        // 같은 단위(g/ml/개) NUMBER 속성에 매칭. 단위가 unique 한 buyOption(중량/용량/수량)에서 가장 흔한 mismatch 복구.
+        if (existingIdx < 0 && opt.unit) {
+          const targetUnit = opt.unit;
+          const candidateMeta = attributeMeta?.find(m =>
+            m.dataType === 'NUMBER'
+            && m.exposed === 'EXPOSED'
+            && (m.basicUnit === targetUnit || (m.usableUnits || []).includes(targetUnit))
+            && !extractedAttrNames.has(m.attributeTypeName), // 다른 buyOption 이 이미 차지한 attr 제외
+          );
+          if (candidateMeta) {
+            existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === candidateMeta.attributeTypeName);
+            if (existingIdx >= 0) {
+              console.log(`[payload-builder] buyOption 단위 매칭 fallback: "${opt.name}" (${opt.unit}) → API명 "${candidateMeta.attributeTypeName}"`);
+            }
+          }
+        }
+        // 4차: suffix 매칭 — 로컬 generic 명("사이즈")이 라이브 specific 명("패션의류/잡화 사이즈")의 마지막 토큰일 때.
+        // 안전 가드: EXACTLY 1개의 EXPOSED 후보가 끝부분이 일치하고, 아직 다른 buyOption 이 차지하지 않은 경우만.
+        // (다중 매칭이면 ambiguous → skip 하여 buildAttributes 폴백에 맡김)
+        if (existingIdx < 0) {
+          const optNameNorm = normalizeAttrName(opt.name);
+          const suffixCandidates = (attributeMeta || []).filter(m =>
+            m.exposed === 'EXPOSED'
+            && !extractedAttrNames.has(m.attributeTypeName)
+            && normalizeAttrName(m.attributeTypeName).endsWith(' ' + optNameNorm)
+          );
+          if (suffixCandidates.length === 1) {
+            existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === suffixCandidates[0].attributeTypeName);
+            if (existingIdx >= 0) {
+              console.log(`[payload-builder] buyOption suffix 매칭: "${opt.name}" → API명 "${suffixCandidates[0].attributeTypeName}"`);
+            }
+          }
+        }
+
         if (existingIdx >= 0) {
-          console.log(`[payload-builder] buyOption 이름 정규화 매칭: "${opt.name}" → API명 "${metaAttributes[existingIdx].attributeTypeName}"`);
-        }
-      }
-      // 3차: 단위 기반 fallback — 쿠팡 라이브 API 가 우리 로컬 buyOption 이름과 다른 이름을 쓸 때 (예: "개당 중량" vs "내용량(g)")
-      // 같은 단위(g/ml/개) NUMBER 속성에 매칭. 단위가 unique 한 buyOption(중량/용량/수량)에서 가장 흔한 mismatch 복구.
-      if (existingIdx < 0 && opt.unit) {
-        const targetUnit = opt.unit;
-        const candidateMeta = attributeMeta?.find(m =>
-          m.dataType === 'NUMBER'
-          && m.exposed === 'EXPOSED'
-          && (m.basicUnit === targetUnit || (m.usableUnits || []).includes(targetUnit))
-          && !extractedAttrNames.has(m.attributeTypeName), // 다른 buyOption 이 이미 차지한 attr 제외
-        );
-        if (candidateMeta) {
-          existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === candidateMeta.attributeTypeName);
-          if (existingIdx >= 0) {
-            console.log(`[payload-builder] buyOption 단위 매칭 fallback: "${opt.name}" (${opt.unit}) → API명 "${candidateMeta.attributeTypeName}"`);
+          const oldVal = metaAttributes[existingIdx].attributeValueName;
+          // ★ 추출기가 "상세페이지 참조" 를 돌려준 건 값을 못 찾았다는 뜻이지 답이 아니다.
+          //   이미 들어있는 **실제 값**(사용자가 검수 화면에서 직접 입력한 값, ENUM 선택값)을
+          //   그 폴백으로 덮으면 안 된다 — 실측: 사용자가 주원료에 "소고기" 를 넣어도
+          //   추출기 폴백이 덮어써서 등록이 계속 막혔다(검증 단계 수동입력이 무용지물).
+          if (isPlaceholderOptionValue(attrValue) && !isPlaceholderOptionValue(oldVal)) {
+            console.log(`[payload-builder] buyOption "${metaAttributes[existingIdx].attributeTypeName}": 추출값이 폴백("${attrValue}") → 기존 실제값 "${oldVal}" 유지`);
+            extractedAttrNames.add(metaAttributes[existingIdx].attributeTypeName);
+            continue;
           }
-        }
-      }
-      // 4차: suffix 매칭 — 로컬 generic 명("사이즈")이 라이브 specific 명("패션의류/잡화 사이즈")의 마지막 토큰일 때.
-      // 안전 가드: EXACTLY 1개의 EXPOSED 후보가 끝부분이 일치하고, 아직 다른 buyOption 이 차지하지 않은 경우만.
-      // (다중 매칭이면 ambiguous → skip 하여 buildAttributes 폴백에 맡김)
-      if (existingIdx < 0) {
-        const optNameNorm = normalizeAttrName(opt.name);
-        const suffixCandidates = (attributeMeta || []).filter(m =>
-          m.exposed === 'EXPOSED'
-          && !extractedAttrNames.has(m.attributeTypeName)
-          && normalizeAttrName(m.attributeTypeName).endsWith(' ' + optNameNorm)
-        );
-        if (suffixCandidates.length === 1) {
-          existingIdx = metaAttributes.findIndex(a => a.attributeTypeName === suffixCandidates[0].attributeTypeName);
-          if (existingIdx >= 0) {
-            console.log(`[payload-builder] buyOption suffix 매칭: "${opt.name}" → API명 "${suffixCandidates[0].attributeTypeName}"`);
+          if (oldVal !== attrValue) {
+            console.log(`[payload-builder] buyOption "${metaAttributes[existingIdx].attributeTypeName}": 폴백 "${oldVal}" → 추출값 "${attrValue}" 교체`);
           }
-        }
-      }
-
-      if (existingIdx >= 0) {
-        const oldVal = metaAttributes[existingIdx].attributeValueName;
-        // ★ 추출기가 "상세페이지 참조" 를 돌려준 건 값을 못 찾았다는 뜻이지 답이 아니다.
-        //   이미 들어있는 **실제 값**(사용자가 검수 화면에서 직접 입력한 값, ENUM 선택값)을
-        //   그 폴백으로 덮으면 안 된다 — 실측: 사용자가 주원료에 "소고기" 를 넣어도
-        //   추출기 폴백이 덮어써서 등록이 계속 막혔다(검증 단계 수동입력이 무용지물).
-        if (isPlaceholderOptionValue(attrValue) && !isPlaceholderOptionValue(oldVal)) {
-          console.log(`[payload-builder] buyOption "${metaAttributes[existingIdx].attributeTypeName}": 추출값이 폴백("${attrValue}") → 기존 실제값 "${oldVal}" 유지`);
+          metaAttributes[existingIdx].attributeValueName = attrValue;
           extractedAttrNames.add(metaAttributes[existingIdx].attributeTypeName);
-          continue;
+        } else {
+          console.warn(`[payload-builder] buyOption "${opt.name}" → 라이브 API attributeMeta에 매칭 안됨 → 건너뜀`);
         }
-        if (oldVal !== attrValue) {
-          console.log(`[payload-builder] buyOption "${metaAttributes[existingIdx].attributeTypeName}": 폴백 "${oldVal}" → 추출값 "${attrValue}" 교체`);
-        }
-        metaAttributes[existingIdx].attributeValueName = attrValue;
-        extractedAttrNames.add(metaAttributes[existingIdx].attributeTypeName);
-      } else {
-        console.warn(`[payload-builder] buyOption "${opt.name}" → 라이브 API attributeMeta에 매칭 안됨 → 건너뜀`);
-      }
-    }
-  }
-
-  // ⚠️ 택1(choose1) 그룹 처리: 같은 groupNumber의 EXPOSED 속성 중 하나만 남김
-  // 쿠팡 에러: "카테고리는 최대 3개까지 옵션생성이 가능합니다"
-  // 예: 개당 캡슐/정, 개당 중량, 개당 용량 (groupNumber="1") → 추출된 하나만 전송
-  if (attributeMeta && attributeMeta.length > 0) {
-    // groupNumber별 EXPOSED 속성 그룹 만들기
-    const exposedGroups = new Map<string, string[]>(); // groupNumber → attributeTypeName[]
-    for (const meta of attributeMeta) {
-      if (meta.exposed === 'EXPOSED' && meta.groupNumber && meta.groupNumber !== 'NONE') {
-        const group = exposedGroups.get(meta.groupNumber) || [];
-        group.push(meta.attributeTypeName);
-        exposedGroups.set(meta.groupNumber, group);
       }
     }
 
-    // 각 그룹에서 추출값이 있는 하나만 남기고 나머지 제거
-    for (const [groupNum, members] of exposedGroups) {
-      if (members.length <= 1) continue; // 택1이 아닌 단일 그룹
+    // ⚠️ 택1(choose1) 그룹 처리: 같은 groupNumber의 EXPOSED 속성 중 하나만 남김
+    // 쿠팡 에러: "카테고리는 최대 3개까지 옵션생성이 가능합니다"
+    // 예: 개당 캡슐/정, 개당 중량, 개당 용량 (groupNumber="1") → 추출된 하나만 전송
+    if (attributeMeta && attributeMeta.length > 0) {
+      // groupNumber별 EXPOSED 속성 그룹 만들기
+      const exposedGroups = new Map<string, string[]>(); // groupNumber → attributeTypeName[]
+      for (const meta of attributeMeta) {
+        if (meta.exposed === 'EXPOSED' && meta.groupNumber && meta.groupNumber !== 'NONE') {
+          const group = exposedGroups.get(meta.groupNumber) || [];
+          group.push(meta.attributeTypeName);
+          exposedGroups.set(meta.groupNumber, group);
+        }
+      }
 
-      // 추출값이 있는 멤버 찾기
-      const extracted = members.filter(name => extractedAttrNames.has(name));
-      const keepName = extracted.length > 0 ? extracted[0] : members[0]; // 없으면 첫 번째 유지
+      // 각 그룹에서 추출값이 있는 하나만 남기고 나머지 제거
+      for (const [groupNum, members] of exposedGroups) {
+        if (members.length <= 1) continue; // 택1이 아닌 단일 그룹
 
-      // 나머지 제거
-      const removeNames = new Set(members.filter(name => name !== keepName));
-      if (removeNames.size > 0) {
-        console.log(`[payload-builder] 택1그룹 ${groupNum}: "${keepName}" 유지, ${[...removeNames].map(n => `"${n}"`).join(',')} 제거`);
-        for (let i = metaAttributes.length - 1; i >= 0; i--) {
-          if (removeNames.has(metaAttributes[i].attributeTypeName)) {
-            metaAttributes.splice(i, 1);
+        // 추출값이 있는 멤버 찾기
+        const extracted = members.filter(name => extractedAttrNames.has(name));
+        const keepName = extracted.length > 0 ? extracted[0] : members[0]; // 없으면 첫 번째 유지
+
+        // 나머지 제거
+        const removeNames = new Set(members.filter(name => name !== keepName));
+        if (removeNames.size > 0) {
+          console.log(`[payload-builder] 택1그룹 ${groupNum}: "${keepName}" 유지, ${[...removeNames].map(n => `"${n}"`).join(',')} 제거`);
+          for (let i = metaAttributes.length - 1; i >= 0; i--) {
+            if (removeNames.has(metaAttributes[i].attributeTypeName)) {
+              metaAttributes.splice(i, 1);
+            }
           }
         }
       }
     }
-  }
 
-  // ⚠️ 자유 텍스트 필수 구매옵션에 "상세페이지 참조" 가 남아 있으면 쿠팡이 전량 거부한다.
-  //   구매옵션 값은 구매자에게 보이는 **옵션명**이라 참조형 문구를 받지 않는다(실측):
-  //     "유효하지 않은 구매 옵션 값이 존재합니다. [attrs=사료/간식 주원료="상세페이지 참조", ...]"
-  //   실제 값을 3단계로 찾는다:
-  //     1) 쿠팡 고시(filledNotices) 의 같은 뜻 필드
-  //     2) 원본 공급처 고시 원문(sourceNoticeValues) — 쿠팡 고시에 칸이 없는 항목이 여기 있다.
-  //        사료(110824) 고시는 "기타 재화" 라 원재료 칸이 아예 없다(실측).
-  //     3) 상품명/상세 텍스트의 키워드 (상품명에 실제로 적힌 단어만)
-  //   그래도 못 찾으면 값을 지어내지 않고 차단 — 어차피 쿠팡이 거부하므로, 검증 단계로
-  //   돌려 사용자가 직접 입력하게 하는 편이 "원인 모를 API 오류" 보다 낫다.
-  if (attributeMeta && attributeMeta.length > 0) {
-    const noticeFields: NoticeField[] = (filledNotices || []).flatMap((nc) =>
-      (nc.noticeCategoryDetailName || []).map((d) => ({
-        name: d.noticeCategoryDetailName,
-        value: d.content,
-      })),
-    );
-    const sourceFields: NoticeField[] = Object.entries(sourceNoticeValues || {})
-      .map(([name, value]) => ({ name, value: String(value ?? '') }));
-    const searchTexts = [effectiveDisplayName, rawName, product.productJson.description];
-    const unresolved: string[] = [];
-    for (const a of metaAttributes) {
-      const meta = attributeMeta.find((m) => m.attributeTypeName === a.attributeTypeName);
-      if (!meta || !isFreeTextBuyOption(meta)) continue;
-      if (!isPlaceholderOptionValue(a.attributeValueName)) continue;
-      const fromNotice = resolveBuyOptionFromNotice(a.attributeTypeName, noticeFields);
-      const fromSource = fromNotice || resolveBuyOptionFromNotice(a.attributeTypeName, sourceFields);
-      const resolved = fromSource || resolveBuyOptionFromText(a.attributeTypeName, searchTexts);
-      if (resolved) {
-        const via = fromNotice ? '쿠팡고시' : fromSource ? '원본고시' : '상품명';
-        console.log(`[payload-builder] 구매옵션 "${a.attributeTypeName}": 폴백 "${a.attributeValueName}" → ${via} "${resolved}" 대체`);
-        a.attributeValueName = resolved;
-      } else {
-        unresolved.push(a.attributeTypeName);
+    // ⚠️ 자유 텍스트 필수 구매옵션에 "상세페이지 참조" 가 남아 있으면 쿠팡이 전량 거부한다.
+    //   구매옵션 값은 구매자에게 보이는 **옵션명**이라 참조형 문구를 받지 않는다(실측):
+    //     "유효하지 않은 구매 옵션 값이 존재합니다. [attrs=사료/간식 주원료="상세페이지 참조", ...]"
+    //   실제 값을 3단계로 찾는다:
+    //     1) 쿠팡 고시(filledNotices) 의 같은 뜻 필드
+    //     2) 원본 공급처 고시 원문(sourceNoticeValues) — 쿠팡 고시에 칸이 없는 항목이 여기 있다.
+    //        사료(110824) 고시는 "기타 재화" 라 원재료 칸이 아예 없다(실측).
+    //     3) 상품명/상세 텍스트의 키워드 (상품명에 실제로 적힌 단어만)
+    //   그래도 못 찾으면 값을 지어내지 않고 차단 — 어차피 쿠팡이 거부하므로, 검증 단계로
+    //   돌려 사용자가 직접 입력하게 하는 편이 "원인 모를 API 오류" 보다 낫다.
+    if (attributeMeta && attributeMeta.length > 0) {
+      const noticeFields: NoticeField[] = (filledNotices || []).flatMap((nc) =>
+        (nc.noticeCategoryDetailName || []).map((d) => ({
+          name: d.noticeCategoryDetailName,
+          value: d.content,
+        })),
+      );
+      const sourceFields: NoticeField[] = Object.entries(sourceNoticeValues || {})
+        .map(([name, value]) => ({ name, value: String(value ?? '') }));
+      const searchTexts = [effectiveDisplayName, rawName, product.productJson.description];
+      const unresolved: string[] = [];
+      for (const a of metaAttributes) {
+        const meta = attributeMeta.find((m) => m.attributeTypeName === a.attributeTypeName);
+        if (!meta || !isFreeTextBuyOption(meta)) continue;
+        if (!isPlaceholderOptionValue(a.attributeValueName)) continue;
+        const fromNotice = resolveBuyOptionFromNotice(a.attributeTypeName, noticeFields);
+        const fromSource = fromNotice || resolveBuyOptionFromNotice(a.attributeTypeName, sourceFields);
+        const resolved = fromSource || resolveBuyOptionFromText(a.attributeTypeName, searchTexts);
+        if (resolved) {
+          const via = fromNotice ? '쿠팡고시' : fromSource ? '원본고시' : '상품명';
+          console.log(`[payload-builder] 구매옵션 "${a.attributeTypeName}": 폴백 "${a.attributeValueName}" → ${via} "${resolved}" 대체`);
+          a.attributeValueName = resolved;
+        } else {
+          unresolved.push(a.attributeTypeName);
+        }
+      }
+      if (unresolved.length > 0) {
+        throw new UnresolvedBuyOptionError(unresolved, categoryCode);
       }
     }
-    if (unresolved.length > 0) {
-      throw new UnresolvedBuyOptionError(unresolved, categoryCode);
-    }
-  }
 
-  const attributes = [...metaAttributes];
+    return [...metaAttributes];
+  };
+  // 옵션별 값이 있는 멀티옵션 상품은 대표 1벌을 계산하지 않는다(대표 상품명에 중량이 없으면 거기서 막혀 버린다).
+  const variantsCarryOptions = !!optionVariants && optionVariants.length > 0 && optionVariants.every((v) => v.buyOptions && v.buyOptions.length > 0);
+  const attributes = variantsCarryOptions ? [] : computeAttributes(extractedBuyOptions);
   // 디버깅: 최종 attributes 로깅 (구매옵션 에러 추적)
   const exposedLog = attributeMeta?.filter(m => m.exposed === 'EXPOSED').map(m => m.attributeTypeName) || [];
   console.log(`[payload-builder] attributes (${attributes.length}개, EXPOSED=${exposedLog.length}→${attributes.filter(a => exposedLog.includes(a.attributeTypeName)).length}): ${attributes.map(a => `${a.attributeTypeName}="${a.attributeValueName}"`).join(' | ')}`);
@@ -904,7 +924,7 @@ export function buildCoupangProductPayload(
         maximumBuyForPerson,
         maximumBuyForPersonPeriod: 1,
         outboundShippingTimeDay,
-        unitCount,
+        unitCount: variant.unitCount && variant.unitCount > 0 ? variant.unitCount : unitCount,
         adultOnly,
         taxType,
         parallelImported,
@@ -921,7 +941,7 @@ export function buildCoupangProductPayload(
         images: variantImages,
         // notices: API 메타 있을 때만 전송, 없으면 키 생략 (잘못된 카테고리 전송 방지)
         notices: hasNotices ? flattenNotices(noticeCategories) : [],
-        attributes,
+        attributes: variant.buyOptions && variant.buyOptions.length > 0 ? computeAttributes(variant.buyOptions) : attributes,
         contents,
       };
     });
@@ -1174,3 +1194,25 @@ function getAttributeFallback(attrName: string): string {
   return '상세페이지 참조';
 }
 
+
+/** 단위 환산 계수(같은 차원끼리만). */
+const UNIT_FACTORS: Record<string, { dim: 'w' | 'v'; f: number }> = {
+  mg: { dim: 'w', f: 0.001 }, g: { dim: 'w', f: 1 }, kg: { dim: 'w', f: 1000 },
+  ml: { dim: 'v', f: 1 }, mL: { dim: 'v', f: 1 }, '㎖': { dim: 'v', f: 1 },
+  l: { dim: 'v', f: 1000 }, L: { dim: 'v', f: 1000 }, 'ℓ': { dim: 'v', f: 1000 },
+};
+/**
+ * 추출 단위가 카테고리 허용 단위에 없을 때 같은 차원의 허용 단위로 환산한다. 못 하면 null.
+ * (허용 단위 순서대로 시도 — 소수점이 생기지 않는 단위를 우선)
+ */
+export function convertToUsableUnit(n: number, from: string, usable: string[]): { value: string; unit: string } | null {
+  const src = UNIT_FACTORS[from];
+  if (!src || !isFinite(n)) return null;
+  const base = n * src.f;
+  const cands = usable.filter((u) => UNIT_FACTORS[u]?.dim === src.dim);
+  if (cands.length === 0) return null;
+  const fmt = (v: number) => String(Math.round(v * 1000) / 1000);
+  const whole = cands.find((u) => Number.isInteger(Math.round((base / UNIT_FACTORS[u].f) * 1000) / 1000));
+  const u = whole || cands[0];
+  return { value: fmt(base / UNIT_FACTORS[u].f), unit: u };
+}
