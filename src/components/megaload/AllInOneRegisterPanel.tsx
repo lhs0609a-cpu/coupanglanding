@@ -487,6 +487,71 @@ export function defaultPickedMain(r: Row): string[] {
   ];
 }
 
+/** 로컬 이미지 1장을 ScannedImageFile 로 위장 — 표시는 localhost URL, 업로드는 getFile()이 로컬을 fetch. */
+function localImageMaker(ep: LocalEndpoint) {
+  return (rel: string): ScannedImageFile => ({
+    name: rel.split('/').pop() || 'image.png',
+    objectUrl: localFileUrl(ep, rel),
+    handle: {
+      getFile: async () => {
+        const f = await fetchLocalFile(ep, rel);
+        if (!f) throw new Error('로컬 이미지 읽기 실패: ' + rel);
+        return f;
+      },
+    } as unknown as FileSystemFileHandle,
+  });
+}
+
+/**
+ * 도우미 PC 의 상품 폴더에서 이미지 목록을 읽어 카드용 후보로 정리한다(대표·상세·리뷰·정보).
+ * 처음 불러올 때와, 누끼가 끝난 뒤 **대표컷만 갈아 끼울 때**가 같은 규칙을 써야 하므로 한 곳에 둔다.
+ */
+async function readLocalProductImages(
+  ep: LocalEndpoint,
+  folder: string,
+  gen: GenRecord | null,
+) {
+  const mkImg = localImageMaker(ep);
+  // 상품 폴더는 레코드의 절대 이미지 경로에서 역산(대표 우선, 없으면 상세 첫 장).
+  const prodDir =
+    productDirOf(folder, gen?.mainImage) ??
+    productDirOf(folder, Array.isArray(gen?.detailImages) ? gen!.detailImages[0] : null);
+  const cls = prodDir
+    ? classifyLocalImages(await fetchLocalList(ep, prodDir), prodDir)
+    : { main: [], regenCount: 0, detail: [], review: [], info: [] };
+
+  // ⚠️ 로컬 직독도 폴더 스캔과 똑같이 CLIP 큐레이션을 적용한다 — 예전엔 폴더 목록을
+  //    그대로 써서, 워커가 "광고/빈 배너"로 버린 컷(예: 텍스트만 있는 흰 배너)이
+  //    상세 이미지로 붙었다(실측). 워커가 버린 파일명만 정확히 뺀다.
+  const detailImages = applyDetailCuration(cls.detail.map(mkImg), gen);
+  const reviewImages = applyReviewCuration(cls.review.map(mkImg), gen);
+  const infoImages = cls.info.map(mkImg);
+  // 대표 후보: 비전이 로고/글자/배너로 본 컷 제외 + 리뷰이미지를 후보로 추가(직접 대표 선택 가능).
+  //   ⚠️ 대표를 리뷰 폴더에서 골랐으면 main_images 쪽 동명 파일을 되살리면 안 된다(pickedFromReview 주석).
+  const fromReview = pickedFromReview(gen);
+  const mainCurated = applyMainCuration(cls.main.map(mkImg), gen, !fromReview);
+  const reviewForMain = reviewImages.filter((rv) =>
+    // 리뷰 후보 중복 제거도 이름만 보면 안 된다 — 비전이 고른 리뷰컷이 통째로 사라진다.
+    (fromReview && rv.name === basename(gen?.mainImage || ''))
+      ? true
+      : !mainCurated.some((m) => m.name === rv.name));
+  let mainImages = [...mainCurated, ...reviewForMain];
+  // ⭐ 비전이 고른 대표(gen.mainImage)를 기본값으로 존중 — 그 컷을 맨 앞으로.
+  //   예전엔 목록 첫 장을 무조건 대표로 써서, main 이 비고 전부 리뷰컷이면 첫 리뷰(성분/잎컷)가
+  //   대표가 됐다(실측: 알로에 잎). 비전이 리뷰에서 상품컷을 승격했어도 반영이 안 됐다.
+  //   단 누끼(regen)가 있으면 이미 index0 이 비전 픽의 누끼본이므로 건드리지 않는다(뱃지·순서 보존).
+  const pickName = gen?.mainImage ? basename(gen.mainImage) : '';
+  if (pickName && cls.regenCount === 0) {
+    // 리뷰컷을 골랐으면 리뷰 구간(mainCurated 뒤쪽)에서 찾는다 — 앞쪽 main 구간의 동명 파일을
+    // 집으면 비전이 버린 사진(예: 백지)이 대표가 된다.
+    const pi = fromReview
+      ? mainImages.findIndex((m, i) => i >= mainCurated.length && m.name === pickName)
+      : mainImages.findIndex((m, i) => i < mainCurated.length && m.name === pickName);
+    if (pi > 0) mainImages = [mainImages[pi], ...mainImages.filter((_, i) => i !== pi)];
+  }
+  return { prodDir, regenCount: cls.regenCount, mainImages, detailImages, reviewImages, infoImages };
+}
+
 /**
  * 이 카드가 실제로 올릴 갤러리(파일명 순서대로). 선택이 없으면 기본값.
  * 후보에서 빠진 파일명은 걸러 낸다 — 사라진 사진이 자리를 차지하면 안 된다.
@@ -1381,19 +1446,6 @@ export default function AllInOneRegisterPanel() {
       const mf = await fetchLocalManifest(ep);
       if (!mf) { const d = await diagnoseLocalHelper(); setError(d.message); return []; }
 
-      // 로컬 이미지 1장을 ScannedImageFile 로 위장 — 표시는 localhost URL, 업로드는 getFile()이 로컬을 fetch.
-      const mkImg = (rel: string): ScannedImageFile => ({
-        name: rel.split('/').pop() || 'image.png',
-        objectUrl: localFileUrl(ep as LocalEndpoint, rel),
-        handle: {
-          getFile: async () => {
-            const f = await fetchLocalFile(ep as LocalEndpoint, rel);
-            if (!f) throw new Error('로컬 이미지 읽기 실패: ' + rel);
-            return f;
-          },
-        } as unknown as FileSystemFileHandle,
-      });
-
       manifestAtRef.current = mf.generatedAt ? new Date(mf.generatedAt).getTime() : 0;
       setRunTiming(mf.timing ?? null);
       // 결과가 0건이면 "왜 없는지"를 도우미에게 물어 둔다(아래 안내 문구가 이 값을 쓴다).
@@ -1408,43 +1460,8 @@ export default function AllInOneRegisterPanel() {
         const gen = recs[i];
         setScanMsg(`도우미 결과 불러오는 중 ${i + 1}/${recs.length}…`);
         const code = gen?.sourceId != null ? String(gen.sourceId) : `item_${i + 1}`;
-        // 상품 폴더는 레코드의 절대 이미지 경로에서 역산(대표 우선, 없으면 상세 첫 장).
-        const prodDir =
-          productDirOf(mf.folder, gen?.mainImage) ??
-          productDirOf(mf.folder, Array.isArray(gen?.detailImages) ? gen!.detailImages[0] : null);
-        const cls = prodDir
-          ? classifyLocalImages(await fetchLocalList(ep, prodDir), prodDir)
-          : { main: [], regenCount: 0, detail: [], review: [], info: [] };
-
-        // ⚠️ 로컬 직독도 폴더 스캔과 똑같이 CLIP 큐레이션을 적용한다 — 예전엔 폴더 목록을
-        //    그대로 써서, 워커가 "광고/빈 배너"로 버린 컷(예: 텍스트만 있는 흰 배너)이
-        //    상세 이미지로 붙었다(실측). 워커가 버린 파일명만 정확히 뺀다.
-        const detailImages = applyDetailCuration(cls.detail.map(mkImg), gen);
-        const reviewImages = applyReviewCuration(cls.review.map(mkImg), gen);
-        const infoImages = cls.info.map(mkImg);
-        // 대표 후보: 비전이 로고/글자/배너로 본 컷 제외 + 리뷰이미지를 후보로 추가(직접 대표 선택 가능).
-        //   ⚠️ 대표를 리뷰 폴더에서 골랐으면 main_images 쪽 동명 파일을 되살리면 안 된다(pickedFromReview 주석).
-        const fromReview = pickedFromReview(gen);
-        const mainCurated = applyMainCuration(cls.main.map(mkImg), gen, !fromReview);
-        const reviewForMain = reviewImages.filter((rv) =>
-          // 리뷰 후보 중복 제거도 이름만 보면 안 된다 — 비전이 고른 리뷰컷이 통째로 사라진다.
-          (fromReview && rv.name === basename(gen?.mainImage || ''))
-            ? true
-            : !mainCurated.some((m) => m.name === rv.name));
-        let mainImages = [...mainCurated, ...reviewForMain];
-        // ⭐ 비전이 고른 대표(gen.mainImage)를 기본값으로 존중 — 그 컷을 맨 앞으로.
-        //   예전엔 목록 첫 장을 무조건 대표로 써서, main 이 비고 전부 리뷰컷이면 첫 리뷰(성분/잎컷)가
-        //   대표가 됐다(실측: 알로에 잎). 비전이 리뷰에서 상품컷을 승격했어도 반영이 안 됐다.
-        //   단 누끼(regen)가 있으면 이미 index0 이 비전 픽의 누끼본이므로 건드리지 않는다(뱃지·순서 보존).
-        const pickName = gen?.mainImage ? basename(gen.mainImage) : '';
-        if (pickName && cls.regenCount === 0) {
-          // 리뷰컷을 골랐으면 리뷰 구간(mainCurated 뒤쪽)에서 찾는다 — 앞쪽 main 구간의 동명 파일을
-          // 집으면 비전이 버린 사진(예: 백지)이 대표가 된다.
-          const pi = fromReview
-            ? mainImages.findIndex((m, i) => i >= mainCurated.length && m.name === pickName)
-            : mainImages.findIndex((m, i) => i < mainCurated.length && m.name === pickName);
-          if (pi > 0) mainImages = [mainImages[pi], ...mainImages.filter((_, i) => i !== pi)];
-        }
+        const { prodDir, regenCount, mainImages, detailImages, reviewImages, infoImages } =
+          await readLocalProductImages(ep as LocalEndpoint, mf.folder, gen);
 
         // scanned 는 등록 경로가 reviewImages/infoImages/productJson/sourceUrl 만 참조 →
         // 폴더 핸들 없이 그 필드만 채운 얕은 대체물(ScannedProduct 로 캐스팅).
@@ -1465,13 +1482,13 @@ export default function AllInOneRegisterPanel() {
           gen,
           edit,
           mainImages,
-          regenCount: cls.regenCount,
+          regenCount: regenCount,
           selectedMainIdx: 0,
           pickedMain: null,
           detailImages,
           reviewImages,
-          mainAiPicked: cls.regenCount > 0,
-          usingRegen: cls.regenCount > 0,
+          mainAiPicked: regenCount > 0,
+          usingRegen: regenCount > 0,
           // 불러온 상세글은 워커가 정한 분류로 쓰인 것이다 — 여기가 기준선.
           detailCatPath: gen?.categoryPath || edit.categoryPath || '',
           approved: isEligible(edit) && !gen?.needsReview,
@@ -1491,6 +1508,47 @@ export default function AllInOneRegisterPanel() {
     } finally {
       setScanning(false);
     }
+  }, []);
+
+  /**
+   * 누끼가 끝난 뒤 **대표컷 후보만** 다시 읽어 카드에 끼운다 — 검수 편집(승인·가격·옵션·카테고리)은 그대로.
+   * 전체 "다시 불러오기"는 카드를 새로 만들어 편집을 날리므로, 등록 직전에는 이걸 쓴다.
+   * 예전엔 등록 버튼이 "다시 불러오라"는 에러만 남기고 멈춰, 같은 문구가 이미 떠 있던 사람에게는
+   * **버튼이 아무 반응이 없는 것**으로 보였다(실측).
+   * 반환: uid → 갱신된 카드. 도우미를 못 찾았거나 누끼가 아직 남아 있으면 { pending } 또는 null.
+   */
+  const refreshMainImages = useCallback(async (targets: Row[]): Promise<Map<string, Row> | { pending: number } | null> => {
+    const ep = await discoverLocalEndpoint();
+    if (!ep) return null;
+    const mf = await fetchLocalManifest(ep);
+    if (!mf) return null;
+    const recs = mf.records as GenRecord[];
+    const pending = recs.filter((r) => r?.thumbPending).length;
+    if (pending > 0) return { pending };
+    const byCode = new Map<string, GenRecord>();
+    recs.forEach((g, i) => byCode.set(g?.sourceId != null ? String(g.sourceId) : `item_${i + 1}`, g));
+    const out = new Map<string, Row>();
+    for (const r of targets) {
+      const g = byCode.get(r.productCode);
+      if (!g) { out.set(r.uid, r); continue; }
+      const img = await readLocalProductImages(ep, mf.folder, g);
+      if (img.mainImages.length === 0) { out.set(r.uid, r); continue; }
+      // 손으로 대표를 고른 적이 있으면 그 컷을 이름으로 다시 찾아 지킨다. 아니면 새 첫 장(누끼본)이 대표.
+      const touched = r.selectedMainIdx !== 0 || r.pickedMain !== null;
+      const prevMain = r.mainImages[r.selectedMainIdx]?.name;
+      const keepIdx = touched && prevMain ? img.mainImages.findIndex((m) => m.name === prevMain) : -1;
+      out.set(r.uid, {
+        ...r,
+        gen: r.gen ? { ...r.gen, thumbPending: g.thumbPending, thumbRejected: g.thumbRejected, mainImage: g.mainImage } : r.gen,
+        scanned: { ...r.scanned, mainImages: img.mainImages } as ScannedProduct,
+        mainImages: img.mainImages,
+        regenCount: img.regenCount,
+        selectedMainIdx: Math.max(0, keepIdx),
+        mainAiPicked: img.regenCount > 0,
+        usingRegen: img.regenCount > 0,
+      });
+    }
+    return out;
   }, []);
 
   // 자동 로드(도우미 완료 시)와 업로드 생성이 공유하는 "한 번만" 가드.
@@ -2109,6 +2167,11 @@ export default function AllInOneRegisterPanel() {
     if (!contactNumber.trim()) { setError('고객센터 연락처를 입력해주세요.'); return; }
     const missingImg = targets.filter((r) => r.mainImages.length === 0);
     if (missingImg.length > 0) { setError(`대표이미지가 없는 상품 ${missingImg.length}개가 있습니다. 워커에서 대표이미지 가공 후 다시 시도하세요.`); return; }
+    // 누끼가 아직 돌면 확인창을 띄우기 전에 바로 알린다 — 확인까지 누른 뒤에 막히면 헛걸음이다.
+    if (thumbPendingCount > 0) {
+      setError(`대표컷 가공이 아직 ${thumbPendingCount}건 진행 중입니다 — 끝나면 다시 눌러 주세요. 검수 내용은 그대로 두고 최종 대표컷만 반영해 등록합니다.`);
+      return;
+    }
     // 상품명에 스펙이 없어 억지 기본값이 들어간 필수옵션 — 직접 입력 전엔 등록 차단(1ml 같은 거짓값 방지).
     const needOpt = targets
       .map((r) => ({ r, miss: unresolvedOptionInput(r.edit, optionPreviews.get(r.uid)) }))
@@ -2124,7 +2187,7 @@ export default function AllInOneRegisterPanel() {
     }
     setPreUploadCount(targets.length);
     setPreUploadOpen(true);
-  }, [rows, selectedOutbound, selectedReturn, contactNumber, optionPreviews]);
+  }, [rows, selectedOutbound, selectedReturn, contactNumber, optionPreviews, thumbPendingCount]);
 
   // ── 검수 없이 등록(사용자가 위험을 감수하는 경로) ────────────────
   // 카드별 승인·필수옵션 직접입력·"검수필요" 표시를 전부 무시하고 전량 등록한다.
@@ -2604,7 +2667,7 @@ export default function AllInOneRegisterPanel() {
   const handleRegister = useCallback(async (overrideTargets?: Row[]) => {
     setError('');
     setDoneSummary(null);
-    const targets = overrideTargets ?? rows.filter((r) => r.approved && r.gen && r.status !== 'success');
+    let targets = overrideTargets ?? rows.filter((r) => r.approved && r.gen && r.status !== 'success');
     if (targets.length === 0) { setError('승인된 상품이 없습니다.'); return; }
     if (!selectedOutbound) { setError('출고지를 선택해주세요. (쿠팡 Wing에 등록 필요)'); return; }
     if (!selectedReturn) { setError('반품지를 선택해주세요. (쿠팡 Wing에 등록 필요)'); return; }
@@ -2614,12 +2677,27 @@ export default function AllInOneRegisterPanel() {
     // 누끼가 아직 도는 중이면 등록하지 않는다 — 지금 올리면 **원본**이 대표로 올라간다.
     //   검수는 먼저 하게 하되(그게 이 단계를 미뤄 둔 이유다), 등록물의 품질은 그대로 지킨다.
     if (thumbPendingCount > 0) {
-      setError(`대표컷 가공이 아직 ${thumbPendingCount}건 진행 중입니다 — 끝나면 “도우미 결과 다시 불러오기”를 눌러 최종 대표컷을 반영한 뒤 등록해 주세요.`);
+      setError(`대표컷 가공이 아직 ${thumbPendingCount}건 진행 중입니다 — 끝나면 다시 눌러 주세요. 검수 내용은 그대로 두고 최종 대표컷만 반영해 등록합니다.`);
       return;
     }
+    // 누끼가 막 끝났으면 최종 대표컷만 그 자리에서 끼우고 그대로 등록한다(검수 편집은 유지).
     if (thumbJustDone) {
-      setError('대표컷 가공이 끝났습니다 — “도우미 결과 다시 불러오기”로 최종 대표컷을 반영한 뒤 등록해 주세요.');
-      return;
+      setScanMsg('최종 대표컷 반영 중…');
+      const fresh = await refreshMainImages(targets);
+      setScanMsg('');
+      if (fresh && 'pending' in fresh) {
+        setThumbPendingCount(fresh.pending);
+        setThumbJustDone(false);
+        setError(`대표컷 가공이 아직 ${fresh.pending}건 진행 중입니다 — 끝나면 다시 눌러 주세요(원본이 대표로 올라가는 것을 막기 위해서입니다).`);
+        return;
+      }
+      if (!fresh) {
+        setError('대표컷 가공은 끝났지만 도우미에서 최종 대표컷을 읽지 못했습니다 — 도우미가 켜져 있는지 확인한 뒤 다시 눌러 주세요.');
+        return;
+      }
+      setRows((prev) => prev.map((r) => fresh.get(r.uid) ?? r));
+      setThumbJustDone(false);
+      targets = targets.map((r) => fresh.get(r.uid) ?? r);
     }
 
     setRegistering(true);
@@ -2859,7 +2937,7 @@ export default function AllInOneRegisterPanel() {
         setDoneSummary({ success: totalSuccess, failed: totalError, at: Date.now() });
       }
     }
-  }, [rows, selectedOutbound, selectedReturn, contactNumber, thumbPendingCount, thumbJustDone]);
+  }, [rows, selectedOutbound, selectedReturn, contactNumber, thumbPendingCount, thumbJustDone, refreshMainImages]);
 
   // "검수 없이 등록" 경로가 선언 순서와 무관하게 최신 handleRegister 를 호출하도록 연결.
   useEffect(() => { handleRegisterRef.current = handleRegister; }, [handleRegister]);
@@ -3102,7 +3180,7 @@ export default function AllInOneRegisterPanel() {
           </p>
           <p className={`mt-1 text-xs leading-relaxed ${thumbJustDone ? 'text-emerald-800' : 'text-sky-800'}`}>
             {thumbJustDone
-              ? '검수 내용은 그대로 두고 싶으면 지금 불러오지 말고, 등록 직전에 눌러도 됩니다.'
+              ? '그대로 “승인분 등록”을 누르면 검수 내용은 유지한 채 최종 대표컷만 반영해 등록합니다. (다시 불러오기는 카드를 새로 만들어 검수 내용이 초기화됩니다)'
               : '누끼는 등록할 때 필요한 작업이라 생성이 그걸 기다리지 않고 검수를 먼저 열었습니다. 끝날 때까지 등록은 잠시 막힙니다(원본이 대표로 올라가는 것을 막기 위해서입니다).'}
           </p>
           {thumbJustDone && helperDiag?.ok && (
