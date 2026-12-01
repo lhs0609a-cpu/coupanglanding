@@ -81,3 +81,30 @@ export function optionState(p: EditableProduct, op?: OptionPreviewResult): Optio
   if (op.variants && op.variants.length > 0) return 'variants';
   return missingOptions(p, op).length > 0 ? 'need' : 'ok';
 }
+
+/** 목록에서 보여 줄 "빠진 필수값" 한 항목 */
+export interface MissingItem { key: string; label: string; kind: 'option' | 'field' }
+
+const FIELD_LABEL: Record<string, string> = {
+  name: '상품명', sellingPrice: '판매가', sourcePrice: '원가', category: '카테고리', images: '대표이미지',
+  attributes: '필수속성', notices: '상품정보고시', contact: '고객센터 연락처', delivery: '출고지/반품지', stock: '재고',
+};
+
+/**
+ * 이 상품이 등록되려면 **아직 채워야 하는 필수값 전부** — 구매옵션(쿠팡 카테고리가 필수로 요구하는 것만) +
+ * 검증 오류(심각도 error 만: 쿠팡이 거절하는 것). 경고·권장 사항은 넣지 않는다(필수만 보여 준다).
+ */
+export function missingRequired(p: EditableProduct, op?: OptionPreviewResult): MissingItem[] {
+  const out: MissingItem[] = [];
+  const seen = new Set<string>();
+  for (const e of p.validationErrors || []) {
+    if (e.severity !== 'error') continue;
+    const label = FIELD_LABEL[e.field] || e.message.slice(0, 14);
+    const key = 'f:' + e.field + ':' + label;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, label, kind: 'field' });
+  }
+  for (const n of missingOptions(p, op)) out.push({ key: 'o:' + n, label: n, kind: 'option' });
+  return out;
+}

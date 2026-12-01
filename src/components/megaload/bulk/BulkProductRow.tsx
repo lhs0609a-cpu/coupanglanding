@@ -7,7 +7,7 @@ import {
 import type { EditableProduct } from './types';
 import type { StockStatus } from './useStockCheck';
 import type { OptionPreviewResult } from '@/app/api/megaload/products/option-preview/route';
-import { missingOptions, optionState } from './useOptionPreviews';
+import { missingOptions, optionState, missingRequired } from './useOptionPreviews';
 
 // Shared grid template (matches BulkProductTable header)
 export const GRID_TEMPLATE = '44px 40px 56px 1fr 88px 72px 210px 168px 48px 36px';
@@ -197,9 +197,9 @@ const BulkProductRow = memo(function BulkProductRow({
         />
       </div>
 
-      {/* 옵션·수량 — 펼치지 않아도 보이게. 자동 확정 값 / 옵션별 등록 / 빨간 입력칸 */}
+      {/* 필수값 — 쿠팡이 요구하는 것 중 **빠진 것 전부**를 이 칸 하나에. 다 채우면 확정값이 보인다. */}
       <div className="px-2 min-w-0" onClick={(e) => e.stopPropagation()}>
-        <OptionCell p={p} op={optionInfo} onUpdate={onUpdate} />
+        <RequiredCell p={p} op={optionInfo} onUpdate={onUpdate} />
       </div>
 
       {/* Category */}
@@ -286,6 +286,39 @@ function InlineOptionInput({ name, placeholder, onCommit }: { name: string; plac
       title={`${name} — 원본에서 하나로 정할 수 없어 직접 입력이 필요합니다. 입력 안 하면 이 상품은 등록에서 빠집니다.`}
       className="w-full px-1.5 py-0.5 text-[11px] border border-red-400 bg-red-50 rounded focus:ring-1 focus:ring-red-400 outline-none"
     />
+  );
+}
+
+/**
+ * 필수값 칸: 빠진 게 있으면 **전부** 빨간 칩으로(구매옵션은 그 자리에서 입력), 없으면 확정값 요약.
+ * 경고·권장은 넣지 않는다 — 여기 보이는 건 "이게 없으면 쿠팡이 거절한다"는 것뿐이다.
+ */
+function RequiredCell({ p, op, onUpdate }: { p: EditableProduct; op?: OptionPreviewResult; onUpdate: (uid: string, field: string, value: string | number) => void }) {
+  const miss = missingRequired(p, op);
+  if (miss.length === 0) return <OptionCell p={p} op={op} onUpdate={onUpdate} />;
+  const fields = miss.filter((m) => m.kind === 'field');
+  const opts = miss.filter((m) => m.kind === 'option');
+  const commit = (nm: string) => (v: string) =>
+    onUpdate(p.uid, 'editedBuyOptionValues', { ...(p.editedBuyOptionValues || {}), [nm]: v } as unknown as string);
+  return (
+    <div className="leading-tight space-y-0.5" title={'빠진 필수값: ' + miss.map((m) => m.label).join(', ')}>
+      <div className="flex flex-wrap gap-0.5">
+        <span className="text-[10px] font-bold text-red-600 mr-0.5">필수 {miss.length}개 빠짐</span>
+        {fields.map((m) => (
+          <span key={m.key} className="text-[9px] px-1 rounded bg-red-100 text-red-700">{m.label}</span>
+        ))}
+      </div>
+      {opts.length > 0 && (
+        <div className="flex gap-0.5">
+          {opts.slice(0, 2).map((m) => (
+            <InlineOptionInput key={m.key} name={m.label}
+              placeholder={`${m.label.replace(/^개당\s*/, '')} ${/중량|무게/.test(m.label) ? '예: 500g' : /용량/.test(m.label) ? '예: 500ml' : /캡슐|정/.test(m.label) ? '예: 60정' : ''}`.trim()}
+              onCommit={commit(m.label)} />
+          ))}
+          {opts.length > 2 && <span className="text-[9px] text-red-600 self-center shrink-0">+{opts.length - 2}(상세)</span>}
+        </div>
+      )}
+    </div>
   );
 }
 

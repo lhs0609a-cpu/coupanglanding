@@ -166,7 +166,7 @@ export default function BulkProductTable({
           원가<SortIndicator field="price" />
         </div>
         <div className="px-2 text-right">판매가</div>
-        <div className="px-2">옵션·수량</div>
+        <div className="px-2">필수값</div>
         <div className={`px-2 ${headerClass('confidence')}`} onClick={() => onSort('confidence')}>
           카테고리<SortIndicator field="confidence" />
         </div>
