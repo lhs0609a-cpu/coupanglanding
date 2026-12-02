@@ -845,6 +845,33 @@ export default function CoupangFieldsSection({
     return out;
   }, [meta, product.editedNoticeValues]);
 
+  // 필수 구매옵션 중 비어 있는 것 — 상단 "필수 미입력" 목록에 같이 올려 한 곳에서 다 채우게 한다
+  const pendingBuyOpts = useMemo(() => {
+    const extracted = meta?.extractedOptions || [];
+    return effectiveAttributeMeta.filter((a) => {
+      if (!a.required || a.exposed !== 'EXPOSED' || a.attributeTypeName === '농산물 중량') return false;
+      const name = a.attributeTypeName;
+      const ext = extracted.find((o) => o.name === name);
+      const value = product.editedBuyOptionValues?.[name] ?? (ext ? String(ext.value) : '');
+      return !String(value).trim();
+    });
+  }, [meta, product.editedBuyOptionValues]);
+  // 같은 이름의 필수 속성(상단 목록)과 구매옵션은 같은 값을 쓰므로 한쪽에 쓰면 다른 쪽도 채운다
+  const pendingBuyOptsOnly = useMemo(
+    () => pendingBuyOpts.filter((a) => !missingRequiredAttrs.some((m) => m.name === a.attributeTypeName)),
+    [pendingBuyOpts, missingRequiredAttrs],
+  );
+  const pendingBuyNames = useMemo(() => new Set(pendingBuyOpts.map((a) => a.attributeTypeName)), [pendingBuyOpts]);
+  const writeBuyOpt = useCallback((name: string, v: string) => {
+    const next = { ...(product.editedBuyOptionValues || {}) };
+    if (v) next[name] = v; else delete next[name];
+    onUpdate(product.uid, 'editedBuyOptionValues', next);
+  }, [product.uid, product.editedBuyOptionValues, onUpdate]);
+  const handleBuyOptChange = useCallback((name: string, v: string) => {
+    writeBuyOpt(name, v);
+    if (v && meta?.attributes.some((a) => a.name === name && a.required)) handleAttributeChange(name, v);
+  }, [writeBuyOpt, meta, handleAttributeChange]);
+
   // Section refs for scroll-to
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -939,10 +966,22 @@ export default function CoupangFieldsSection({
       {/* Quick Summary Card */}
       <QuickSummaryCard items={summaryItems} scrollToSection={scrollToSection} />
       {product.catalogSource && (
-        <details className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs">
+        <details open className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
           <summary className="cursor-pointer font-semibold text-blue-900">네이버 원본 옵션·고시정보 확인</summary>
           <p className="mt-2 text-blue-900">{product.catalogSource.categoryPath}</p>
           <p className="mt-1 text-gray-600">원본 정보를 참고하여 아래 쿠팡 옵션과 상품정보제공고시를 확인해주세요.</p>
+          {/* 원본 네이버 페이지를 화면 왼쪽 절반에 따로 띄운다 — 이 패널과 나란히 보고 옵션값을 대조 */}
+          <button
+            type="button"
+            onClick={() => {
+              const url = product.sourceUrl || `https://search.shopping.naver.com/catalog/${product.productCode}`;
+              const w = Math.round(window.screen.availWidth / 2);
+              window.open(url, 'naver-original', `left=0,top=0,width=${w},height=${window.screen.availHeight}`);
+            }}
+            className="mt-2 rounded-md border border-blue-400 bg-white px-3 py-1.5 text-sm font-semibold text-blue-800 hover:bg-blue-100"
+          >
+            원본 페이지 옆에 띄우기 (왼쪽 창)
+          </button>
           <div className="mt-2 space-y-1 whitespace-pre-wrap break-words">
             {product.catalogSource.options.map((option, i) => (
               <p key={i}>{typeof option === 'string' ? option : option && typeof option === 'object'
@@ -957,12 +996,12 @@ export default function CoupangFieldsSection({
       )}
 
       {/* 필수 미입력 — 등록 차단 항목을 스크롤 없이 맨 위에서 바로 채우게 노출 */}
-      {meta && (missingRequiredAttrs.length > 0 || missingRequiredNotices.length > 0) && (
+      {meta && (missingRequiredAttrs.length > 0 || missingRequiredNotices.length > 0 || pendingBuyOptsOnly.length > 0) && (
         <div className="rounded-lg border-2 border-red-300 bg-red-50/60 p-3 mb-3">
           <div className="flex items-center gap-1.5 mb-2">
             <AlertTriangle className="w-3.5 h-3.5 text-red-500" />
             <span className="text-xs font-semibold text-red-700">
-              필수 미입력 — 등록 차단 ({missingRequiredAttrs.length + missingRequiredNotices.length}개)
+              필수 미입력 — 등록 차단 ({missingRequiredAttrs.length + missingRequiredNotices.length + pendingBuyOptsOnly.length}개) · 여기서 한 번에 입력
             </span>
           </div>
           <div className="space-y-1.5">
@@ -977,7 +1016,7 @@ export default function CoupangFieldsSection({
                   attr={attr}
                   value={product.editedAttributeValues?.[attr.name] ?? ''}
                   required
-                  onChange={(v) => handleAttributeChange(attr.name, v)}
+                  onChange={(v) => { handleAttributeChange(attr.name, v); if (v && pendingBuyNames.has(attr.name)) writeBuyOpt(attr.name, v); }}
                 />
               </div>
             ))}
@@ -995,7 +1034,28 @@ export default function CoupangFieldsSection({
               </div>
             ))}
           </div>
-          <p className="text-[10px] text-red-500/80 mt-1.5">채우면 자동으로 사라지고 아래 해당 섹션·상단 상태에 반영됩니다.</p>
+          {pendingBuyOptsOnly.length > 0 && (
+            <div className="space-y-1.5 mt-2">
+              {pendingBuyOptsOnly.map((a) => {
+                const name = a.attributeTypeName;
+                return (
+                  <div key={`buy:${name}`} className="flex items-center gap-2 border-l-2 border-l-amber-500 pl-2">
+                    <label className="text-sm w-40 shrink-0 font-semibold text-amber-900" title={name}>
+                      {name}<span className="text-red-600">*</span>{' '}
+                      <span className="text-[11px] font-normal text-amber-700">구매옵션</span>
+                    </label>
+                    <DraftTextInput
+                      value={product.editedBuyOptionValues?.[name] ?? ''}
+                      onCommit={(v) => handleBuyOptChange(name, v.trim())}
+                      className="flex-1 px-3 py-2 border border-red-300 bg-white rounded text-sm focus:ring-1 focus:ring-[#E31837] outline-none"
+                      placeholder="쿠팡 옵션값 (예: 100, 500)"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <p className="text-xs text-red-600/90 mt-1.5">채우면 자동으로 사라지고 아래 해당 섹션·상단 상태에 반영됩니다.</p>
         </div>
       )}
 
