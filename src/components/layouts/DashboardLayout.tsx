@@ -1,5 +1,7 @@
 'use client';
 
+import { usePathname } from 'next/navigation';
+
 import { useState } from 'react';
 import Link from 'next/link';
 import DashboardHeader from './DashboardHeader';
@@ -59,6 +61,10 @@ export default function DashboardLayout({
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [lockModalDismissed, setLockModalDismissed] = useState(false);
+  const pathname = usePathname();
+  // 결제 설정 페이지(/my/settings, 콜백 포함)에서는 오버레이를 씌우지 않는다.
+  // 오버레이의 CTA 가 바로 이 페이지로 가는 링크라서, 덮이면 카드 등록 버튼을 누를 수 없다(실측 2026-12-01 제보).
+  const onPaymentSettings = !!pathname && pathname.startsWith('/my/settings');
 
   const showApiBanner = variant === 'user' && coupangApiConnected === false && !bannerDismissed;
 
@@ -94,7 +100,7 @@ export default function DashboardLayout({
   const isHardBlock = effectiveLockLevel === 3;
   const isSoftWarning = effectiveLockLevel === 1 || effectiveLockLevel === 2;
   const isChargeFailed = effectiveLockLevel === 0 && !!paymentLock?.chargeFailed;
-  const showForcedOverlay = variant === 'user' && (
+  const showForcedOverlay = variant === 'user' && !onPaymentSettings && (
     isHardBlock || ((isSoftWarning || isChargeFailed) && !lockModalDismissed)
   );
 

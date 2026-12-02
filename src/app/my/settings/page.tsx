@@ -1074,7 +1074,8 @@ export default function MySettingsPage() {
         {paymentTab === 'cards' ? (
           <div className="space-y-5">
             <RegisteredCards cards={billingCards} onRefresh={fetchBillingCards} />
-            {ptUserId && <CardRegistration ptUserId={ptUserId} />}
+            {/* ptUserId 는 CardRegistration 이 쓰지 않는다. 여기서 게이트하면 클라이언트 pt_users 조회가 실패할 때 카드 등록 버튼이 조용히 사라진다. */}
+            <CardRegistration ptUserId={ptUserId} />
           </div>
         ) : (
           <AutoPaymentSettings cards={billingCards} />
