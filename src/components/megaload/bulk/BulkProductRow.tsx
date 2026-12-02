@@ -168,16 +168,24 @@ const BulkProductRow = memo(function BulkProductRow({
         )}
       </div>
 
-      {/* Name */}
-      <div className="px-2 min-w-0">
+      {/* Name — 옆 버튼으로 바로 검수 패널(상세페이지 수정 포함)을 연다 */}
+      <div className="px-2 min-w-0 flex items-center gap-1">
         <input
           type="text"
           value={p.editedName}
           onChange={(e) => onUpdate(p.uid, 'editedName', e.target.value)}
           title={fieldHasError('name') ? p.validationErrors?.find((e) => e.field === 'name')?.message : undefined}
-          className={fieldBorderClass('name', `w-full px-1.5 py-0.5 border border-transparent hover:border-gray-300 focus:border-[#E31837] rounded text-sm text-gray-900 focus:ring-1 focus:ring-[#E31837] outline-none transition truncate${!p.selected ? ' line-through text-gray-400' : ''}`)}
+          className={fieldBorderClass('name', `flex-1 min-w-0 px-1.5 py-0.5 border border-transparent hover:border-gray-300 focus:border-[#E31837] rounded text-sm text-gray-900 focus:ring-1 focus:ring-[#E31837] outline-none transition truncate${!p.selected ? ' line-through text-gray-400' : ''}`)}
           onClick={(e) => e.stopPropagation()}
         />
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onRowClick(p.uid); }}
+          className="shrink-0 rounded border border-blue-300 bg-blue-50 px-1.5 py-0.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-100"
+          title="검수 패널 열기 (상세페이지 수정·원본 옵션 확인)"
+        >
+          ✏ 수정
+        </button>
       </div>
 
       {/* Source price */}

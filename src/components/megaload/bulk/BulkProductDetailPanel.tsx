@@ -536,6 +536,7 @@ export default function BulkProductDetailPanel({
               ) : activeTab === 'info' ? (
                 <CoupangFieldsSection
                   product={product}
+                  onOpenDetailTab={() => setActiveTab('detail')}
                   previewData={payloadPreview?.data ?? null}
                   previewLoading={payloadPreview?.loading ?? false}
                   previewError={payloadPreview?.error ?? ''}

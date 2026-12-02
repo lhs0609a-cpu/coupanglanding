@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import ProductReviewGuide from './ProductReviewGuide';
 import {
   ChevronDown, ChevronRight, FileText, Hash, Tag, Truck,
   Settings2, Loader2, AlertTriangle, Package, Image as ImageIcon,
@@ -43,6 +44,8 @@ interface CoupangFieldsSectionProps {
   onBulkApplyAttribute?: (attrName: string, value: string, categoryCode: string) => number;
   /** 카테고리 속성/옵션 메타 — 필수 구매옵션 영역 렌더에 사용 */
   attributeMeta?: AttributeMeta[];
+  /** 검수 안내 카드에서 [상세페이지] 탭으로 옮기기 */
+  onOpenDetailTab?: () => void;
 }
 
 /* ─── 인라인 편집형 추출 옵션 태그 ─── */
@@ -692,6 +695,7 @@ function DraftTextInput({ value, onCommit, className, placeholder }: {
 /* ─── Main Component ─── */
 export default function CoupangFieldsSection({
   product,
+  onOpenDetailTab,
   previewData,
   previewLoading,
   previewError,
@@ -965,8 +969,16 @@ export default function CoupangFieldsSection({
 
       {/* Quick Summary Card */}
       <QuickSummaryCard items={summaryItems} scrollToSection={scrollToSection} />
+      <ProductReviewGuide
+        productCode={product.productCode}
+        sourceUrl={product.sourceUrl}
+        missingAttrs={missingRequiredAttrs.length}
+        missingNotices={missingRequiredNotices.length}
+        missingBuyOpts={pendingBuyOptsOnly.length}
+        onOpenDetailTab={onOpenDetailTab}
+      />
       {product.catalogSource && (
-        <details open className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
+        <details id="pd-original" open className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
           <summary className="cursor-pointer font-semibold text-blue-900">네이버 원본 옵션·고시정보 확인</summary>
           <p className="mt-2 text-blue-900">{product.catalogSource.categoryPath}</p>
           <p className="mt-1 text-gray-600">원본 정보를 참고하여 아래 쿠팡 옵션과 상품정보제공고시를 확인해주세요.</p>
@@ -997,7 +1009,7 @@ export default function CoupangFieldsSection({
 
       {/* 필수 미입력 — 등록 차단 항목을 스크롤 없이 맨 위에서 바로 채우게 노출 */}
       {meta && (missingRequiredAttrs.length > 0 || missingRequiredNotices.length > 0 || pendingBuyOptsOnly.length > 0) && (
-        <div className="rounded-lg border-2 border-red-300 bg-red-50/60 p-3 mb-3">
+        <div id="pd-required" className="rounded-lg border-2 border-red-300 bg-red-50/60 p-3 mb-3">
           <div className="flex items-center gap-1.5 mb-2">
             <AlertTriangle className="w-3.5 h-3.5 text-red-500" />
             <span className="text-xs font-semibold text-red-700">
