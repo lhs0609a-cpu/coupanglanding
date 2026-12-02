@@ -958,6 +958,15 @@ export function useBulkRegisterActions() {
   // ---- Auto-fill pipeline trigger: after category matching completes ----
   const productsRef = useRef<EditableProduct[]>(products);
   productsRef.current = products;
+  // 한번에 준비(handlePrepareAll)가 자동 파이프라인 완료를 기다리는 용도 — 렌더마다 최신값
+  const autoMatchingProgressRef = useRef(autoMatchingProgress);
+  autoMatchingProgressRef.current = autoMatchingProgress;
+  const imageFilterProgressRef = useRef(imageFilterProgress);
+  imageFilterProgressRef.current = imageFilterProgress;
+  const titleGenProgressRef = useRef(titleGenProgress);
+  titleGenProgressRef.current = titleGenProgress;
+  const contentGenProgressRef = useRef(contentGenProgress);
+  contentGenProgressRef.current = contentGenProgress;
 
   // ---- 로컬 GPU 워커로 대표 썸네일 일괄 재생성 ----
   const [thumbnailRegen, setThumbnailRegen] = useState<
@@ -2746,7 +2755,8 @@ export function useBulkRegisterActions() {
 
   // ---- Deep validation ----
   const handleDeepValidation = useCallback(async () => {
-    const targetProducts = products.filter((p) => p.selected);
+    // 자동 파이프라인이 상품을 갱신한 뒤에도 최신 목록을 쓰도록 ref 로 읽는다
+    const targetProducts = productsRef.current.filter((p) => p.selected);
     if (targetProducts.length === 0) return;
     setValidating(true);
     setValidationPhase('deep');
@@ -2835,6 +2845,34 @@ export function useBulkRegisterActions() {
       setValidationPhase('complete');
     } catch { /* ignore */ } finally { setValidating(false); }
   }, [products, contactNumber, selectedOutbound, selectedReturn, deliveryChargeType, deliveryCharge, returnCharge, startImagePreupload, dryRunResults]);
+
+  // ---- 한번에 준비: 자동 파이프라인 → 전체 검증 → 이미지 사전업로드 (한 번의 클릭, 순서대로) ----
+  const [prepareAllPhase, setPrepareAllPhase] = useState<'idle' | 'waiting_auto' | 'validating' | 'uploading' | 'complete' | 'error'>('idle');
+  const handlePrepareAll = useCallback(async () => {
+    if (productsRef.current.filter((p) => p.selected).length === 0) return;
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    const LIMIT_MS = 30 * 60_000;
+    const autoBusy = () => {
+      const a = autoMatchingProgressRef.current;
+      const f = imageFilterProgressRef.current;
+      const t = titleGenProgressRef.current;
+      const c = contentGenProgressRef.current;
+      return (!!a && a.done < a.total) || f.phase === 'running' || (!!t && t.done < t.total) || (!!c && c.done < c.total);
+    };
+    // 1) 자동 파이프라인(카테고리·이미지 분석·상품명·상세)이 끝날 때까지 대기
+    setPrepareAllPhase('waiting_auto');
+    const t0 = Date.now();
+    while (autoBusy() && Date.now() - t0 < LIMIT_MS) await sleep(500);
+    await sleep(300); // 마지막 상태 갱신이 렌더에 반영되도록 한 박자
+    // 2) 전체 검증 (dry-run)
+    setPrepareAllPhase('validating');
+    await handleDeepValidation();
+    // 3) 이미지 사전업로드 완료까지 대기 (handleDeepValidation 이 백그라운드로 시작시킴)
+    setPrepareAllPhase('uploading');
+    const t1 = Date.now();
+    while (imagePreuploadProgressRef.current.phase === 'uploading' && Date.now() - t1 < LIMIT_MS) await sleep(500);
+    setPrepareAllPhase(imagePreuploadProgressRef.current.phase === 'error' ? 'error' : 'complete');
+  }, [handleDeepValidation]);
 
   // ---- Preflight ----
   const handlePreflight = useCallback(async () => {
@@ -4240,7 +4278,7 @@ export function useBulkRegisterActions() {
     recalcPrices,
     handleScan, handleBrowseFolder, startFromScannedResult,
     handleSearchCategory, selectCategory,
-    handleDeepValidation, handlePreflight, handleCanary,
+    handleDeepValidation, handlePrepareAll, prepareAllPhase, handlePreflight, handleCanary,
     toggleProduct, toggleAll, updateField,
     handleReorderImages, handleRemoveImage, handleToggleAutoExclude, getDetailImageUrls, handleSwapStockImage,
     handleTogglePromoteReview,

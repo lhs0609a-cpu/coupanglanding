@@ -71,6 +71,8 @@ interface BulkStep2ReviewProps {
   onSearchCategory: () => void;
   onSelectCategory: (cat: CategoryItem) => void;
   onDeepValidation: () => void;
+  /** 한번에 준비 진행 상태 — 진행 중에는 버튼을 잠근다 */
+  prepareAllPhase?: 'idle' | 'waiting_auto' | 'validating' | 'uploading' | 'complete' | 'error';
   onRegister: () => void;
   /** 전파 대상 채널 선택 (연결된 채널 / 선택된 채널 / 토글) */
   fanoutConnectedChannels?: Channel[];
@@ -228,7 +230,7 @@ export default memo(function BulkStep2Review({
   categorySearchTarget, categoryKeyword, categoryResults, searchingCategory,
   onSetProducts, onToggle, onToggleAll, onUpdate, onCategoryClick,
   onSetCategorySearchTarget, onSetCategoryKeyword, onSearchCategory, onSelectCategory,
-  onDeepValidation, onRegister, onBack,
+  onDeepValidation, prepareAllPhase = 'idle', onRegister, onBack,
   fanoutConnectedChannels = [], fanoutChannels = [], onToggleFanoutChannel,
   thumbnailCache, onLoadThumbnail,
   onReorderImages, onRemoveImage, onToggleAutoExclude, onPrewarmProduct, onPrewarmCancel, onSwapStockImage, onTogglePromoteReview, getDetailImageUrls,
@@ -705,11 +707,15 @@ export default memo(function BulkStep2Review({
           </h3>
           <button
             onClick={onDeepValidation}
-            disabled={validating || selectedCount === 0}
+            disabled={validating || selectedCount === 0 || prepareAllPhase === 'waiting_auto' || prepareAllPhase === 'validating' || prepareAllPhase === 'uploading'}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#E31837] rounded-lg hover:bg-red-700 disabled:opacity-50 transition"
           >
-            {validating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-            {validating ? '검증 + 업로드 진행 중...' : '전체 검증 + 이미지 사전업로드'}
+            {validating || prepareAllPhase === 'waiting_auto' || prepareAllPhase === 'validating' || prepareAllPhase === 'uploading'
+              ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+            {prepareAllPhase === 'waiting_auto' ? '자동 준비 대기 중...'
+              : prepareAllPhase === 'validating' || validating ? '전체 검증 중...'
+              : prepareAllPhase === 'uploading' ? '이미지 업로드 중...'
+              : '한번에 준비 (자동 준비 → 검증 → 이미지 업로드)'}
           </button>
         </div>
 

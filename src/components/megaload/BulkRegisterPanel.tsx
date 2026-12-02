@@ -12,6 +12,7 @@ import CatalogManualImport from './bulk/CatalogManualImport';
 import BulkStep2Review from './bulk/BulkStep2Review';
 import BulkStep3Progress from './bulk/BulkStep3Progress';
 import AutoModeModal from './bulk/AutoModeModal';
+import BulkFlowGuide from './bulk/BulkFlowGuide';
 import FinalReviewModal from './bulk/FinalReviewModal';
 import PreUploadConfirmModal from './PreUploadConfirmModal';
 import { useAutoMode } from './bulk/useAutoMode';
@@ -338,6 +339,28 @@ export default function BulkRegisterPanel() {
         )}
       </div>
 
+      {/* 단계 안내 — 지금 할 일 / 기다리는 것 / 그다음 단계를 한눈에 */}
+      {products.length > 0 && (
+        <BulkFlowGuide
+          step={step}
+          productCount={products.length}
+          selectedCount={actions.selectedCount}
+          autoMatchingProgress={actions.autoMatchingProgress}
+          imageFilterProgress={actions.imageFilterProgress}
+          titleGenProgress={actions.titleGenProgress}
+          contentGenProgress={actions.contentGenProgress}
+          validationPhase={actions.validationPhase}
+          imagePreuploadProgress={actions.imagePreuploadProgress}
+          registerableCount={actions.registerableCount}
+          validationWarningCount={actions.validationWarningCount}
+          validationErrorCount={actions.validationErrorCount}
+          preflightPhase={actions.preflightPhase}
+          canRegister={actions.canRegister}
+          registering={actions.registering}
+          prepareAllPhase={actions.prepareAllPhase}
+        />
+      )}
+
       {/* 이어하기 배너 — IndexedDB에 저장된 이전 작업 복원 제안 */}
       {actions.restoreCandidate && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3">
@@ -445,7 +468,8 @@ export default function BulkRegisterPanel() {
           onSetCategoryKeyword={actions.setCategoryKeyword}
           onSearchCategory={actions.handleSearchCategory}
           onSelectCategory={actions.selectCategory}
-          onDeepValidation={actions.handleDeepValidation}
+          onDeepValidation={actions.handlePrepareAll}
+          prepareAllPhase={actions.prepareAllPhase}
           onRegister={() => openPreUpload(() => actions.handleRegister())}
           fanoutConnectedChannels={actions.connectedChannels}
           fanoutChannels={actions.fanoutChannels}
