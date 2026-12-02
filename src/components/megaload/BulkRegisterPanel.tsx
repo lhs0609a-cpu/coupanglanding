@@ -24,6 +24,29 @@ export default function BulkRegisterPanel() {
   const { state: stockState, runStockCheck } = useStockCheck();
   const autoMode = useAutoMode();
   const [autoModalOpen, setAutoModalOpen] = useState(false);
+  // ─── 자동 준비: 상품이 검수 단계(2)에 들어오면 사람이 누르지 않아도
+  //     자동 파이프라인 → 전체 검증 → 이미지 사전업로드를 순서대로 실행한다 ───
+  const autoPrepStartedRef = useRef(false);
+  useEffect(() => {
+    if (actions.step !== 2 || actions.products.length === 0 || autoPrepStartedRef.current) return;
+    if (actions.prepareAllPhase !== 'idle') { autoPrepStartedRef.current = true; return; }
+    if (actions.validationPhase === 'complete' && actions.imagePreuploadProgress.phase === 'complete') {
+      autoPrepStartedRef.current = true; return;
+    }
+    // 카테고리 자동매칭이 끝나야 준비를 시작한다 (매칭 중이면 대기)
+    const matchingDone = actions.autoMatchingProgress === null &&
+      (actions.autoMatchStats !== null || actions.products.every(p => !!p.editedCategoryCode));
+    if (!matchingDone) return;
+    // 자동 파이프라인이 상품을 갱신하는 동안은 기다렸다가(debounce) 시작한다
+    const t = setTimeout(() => {
+      if (autoPrepStartedRef.current) return;
+      autoPrepStartedRef.current = true;
+      void actions.handlePrepareAll();
+    }, 2000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actions.step, actions.products, actions.autoMatchingProgress, actions.autoMatchStats, actions.prepareAllPhase, actions.validationPhase, actions.imagePreuploadProgress.phase]);
+
   // ─── 자동 모드 최종 확인 게이트 ───
   // preflight 완료 → 사용자가 썸네일/가격/원본링크/노출상품명 확인 → 확정 → register
   const [finalReviewOpen, setFinalReviewOpen] = useState(false);

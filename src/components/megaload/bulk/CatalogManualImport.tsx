@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CATALOG_MANUAL_KEY, CATALOG_MANUAL_TTL, catalogToScan, type CatalogExportProduct } from '@/lib/megaload/catalog-manual-import';
 import { findHelper, kickQueue } from '@/lib/megaload/naver-ingest-local';
 
@@ -16,6 +16,8 @@ export default function CatalogManualImport({ ready, onImport }: Props) {
   const [note, setNote] = useState('');
   const [available, setAvailable] = useState<CatalogExportProduct[]>([]);
   const [missing, setMissing] = useState<Array<{ id: string; title: string; reason: string }>>([]);
+  // 카탈로그에서 넘어온 선택은 사람이 버튼을 누르지 않아도 자동으로 불러온다 (한 번만)
+  const autoStartedRef = useRef(false);
 
   useEffect(() => {
     const token = new URLSearchParams(window.location.search).get('catalog');
@@ -36,7 +38,14 @@ export default function CatalogManualImport({ ready, onImport }: Props) {
     onImport(catalogToScan(products, batch.token));
   };
 
-  const load = async () => {
+  useEffect(() => {
+    if (!batch || !ready || autoStartedRef.current) return;
+    autoStartedRef.current = true;
+    void load(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batch, ready]);
+
+  const load = async (auto = false) => {
     if (!batch || !ready || busy) return;
     setBusy(true); setError(''); setNote(''); setAvailable([]); setMissing([]);
     try {
@@ -52,6 +61,8 @@ export default function CatalogManualImport({ ready, onImport }: Props) {
       const absent = batch.ids.filter((id) => !found.has(id)).map((id) => ({ id, title: id, reason: '카탈로그에서 삭제된 상품' }));
       setAvailable(products); setMissing([...skipped, ...absent]);
       if (!skipped.length && !absent.length) importProducts(products);
+      // 자동 모드: 준비된 것만 바로 검수로 넘긴다. 제외된 상품은 아래 목록에 남긴다
+      else if (auto && products.length) importProducts(products);
       else setNote(`선택 ${batch.ids.length}개 중 준비 완료 ${products.length}개 · 미준비/삭제 ${skipped.length + absent.length}개`);
     } catch (e) { setError(e instanceof Error ? e.message : '불러오기 실패'); }
     finally { setBusy(false); }
@@ -79,7 +90,7 @@ export default function CatalogManualImport({ ready, onImport }: Props) {
       <p className="font-semibold text-blue-950">네이버 카탈로그 수동등록{batch ? ` · 선택 ${batch.ids.length}개` : ''}</p>
       <p className="text-sm text-blue-900">아래에서 출고지·반품지와 마진을 설정한 뒤 상품을 불러오세요. 기존 검수 화면에서 상품명·가격·카테고리·이미지를 수정하고 등록할 수 있습니다.</p>
       {!ready && batch && <p className="text-sm text-blue-800">설정 로딩이 끝나면 출고지와 반품지를 선택해주세요.</p>}
-      {batch && <button type="button" onClick={load} disabled={!ready || busy}
+      {batch && <button type="button" onClick={() => load()} disabled={!ready || busy}
         className="rounded-lg bg-blue-700 px-4 py-2 text-sm text-white disabled:opacity-40">
         {busy ? '처리 중…' : missing.length ? '다시 불러오기' : '선택 상품 불러와서 수동 검수'}
       </button>}

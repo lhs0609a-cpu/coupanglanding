@@ -107,7 +107,7 @@ export default function BulkFlowGuide(p: BulkFlowGuideProps) {
         : s2Status === 'done' ? '자동 준비 · 검증 · 이미지 업로드 완료.'
         : s2Status === 'current'
           ? (prepStarted ? '[한번에 준비] 를 다시 누르면 전부 새로 진행합니다.'
-            : '[한번에 준비] 버튼 한 번으로 ① 자동 준비 → ② 전체 검증 → ③ 이미지 업로드가 순서대로 진행됩니다.')
+            : '자동 준비 → 전체 검증 → 이미지 업로드가 자동으로 순서대로 시작됩니다. 손대지 말고 기다리세요.')
           : '스캔이 끝나면 열립니다.',
     },
     {
