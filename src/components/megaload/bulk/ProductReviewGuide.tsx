@@ -13,6 +13,8 @@ export interface ProductReviewGuideProps {
   missingNotices: number;
   missingBuyOpts: number;
   onOpenDetailTab?: () => void;
+  /** 네이버 원본 옵션 문자열 — 원본 페이지를 안 열어도 여기서 바로 보인다 */
+  originalOptions?: string[];
 }
 
 function openOriginalBeside(url: string) {
@@ -40,7 +42,7 @@ interface Step {
 }
 
 export default function ProductReviewGuide({
-  productCode, sourceUrl, missingAttrs, missingNotices, missingBuyOpts, onOpenDetailTab,
+  productCode, sourceUrl, missingAttrs, missingNotices, missingBuyOpts, onOpenDetailTab, originalOptions = [],
 }: ProductReviewGuideProps) {
   const missingTotal = missingAttrs + missingNotices + missingBuyOpts;
   const originalUrl = sourceUrl || `https://search.shopping.naver.com/catalog/${productCode}`;
@@ -111,6 +113,20 @@ export default function ProductReviewGuide({
                 {isCurrent && <span className="ml-auto rounded bg-[#E31837] px-1.5 py-0.5 text-[11px] font-bold text-white">지금 여기</span>}
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-gray-800">{s.what}</p>
+              {s.key === 'orig' && (
+                <div className="mt-2 rounded-md border border-blue-200 bg-white p-2">
+                  <p className="text-xs font-semibold text-blue-900 mb-1">원본 옵션 (네이버 수집값)</p>
+                  {originalOptions.length > 0 ? (
+                    <ul className="space-y-1">
+                      {originalOptions.map((o, idx) => (
+                        <li key={idx} className="text-sm font-semibold text-gray-900">· {o}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-gray-600">수집된 원본 옵션이 없습니다. 원본 페이지에서 직접 확인하세요.</p>
+                  )}
+                </div>
+              )}
               {(s.action || s.secondary) && (
                 <div className="mt-2 flex flex-wrap gap-2">
                   {s.action && (

@@ -181,7 +181,7 @@ const BulkProductRow = memo(function BulkProductRow({
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); onRowClick(p.uid); }}
-          className="shrink-0 rounded border border-blue-300 bg-blue-50 px-1.5 py-0.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-100"
+          className="shrink-0 rounded-md bg-blue-600 px-2 py-1 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
           title="검수 패널 열기 (상세페이지 수정·원본 옵션 확인)"
         >
           ✏ 수정

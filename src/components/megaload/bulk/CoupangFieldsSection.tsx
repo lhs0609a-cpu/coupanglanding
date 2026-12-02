@@ -976,6 +976,10 @@ export default function CoupangFieldsSection({
         missingNotices={missingRequiredNotices.length}
         missingBuyOpts={pendingBuyOptsOnly.length}
         onOpenDetailTab={onOpenDetailTab}
+        originalOptions={(product.catalogSource?.options ?? []).map((option) => typeof option === 'string' ? option
+          : option && typeof option === 'object'
+            ? Object.values(option).filter((v) => typeof v === 'string' || typeof v === 'number').join(' · ')
+            : '').filter(Boolean)}
       />
       {product.catalogSource && (
         <details id="pd-original" open className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
