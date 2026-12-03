@@ -48,6 +48,99 @@ interface CoupangFieldsSectionProps {
   onOpenDetailTab?: () => void;
 }
 
+/** 네이버 원본 고시정보(중첩 JSON 문자열 포함)를 "항목: 값" 행으로 펼친다. 메타 키는 뺀다. */
+function noticeRows(notice: unknown): Array<{ label: string; value: string }> {
+  const out: Array<{ label: string; value: string }> = [];
+  const SKIP = new Set(['productNo', 'productInfoProvidedNoticeType']);
+  const walk = (node: unknown, path: string[]) => {
+    if (node == null) return;
+    if (typeof node === 'string') {
+      const t = node.trim();
+      if ((t.startsWith('{') || t.startsWith('[')) && path.length >= 0) {
+        try { walk(JSON.parse(t), path); return; } catch { /* not JSON */ }
+      }
+      if (t) out.push({ label: path.slice(-2).join(' › ') || '고시정보', value: t });
+      return;
+    }
+    if (typeof node === 'number' || typeof node === 'boolean') {
+      out.push({ label: path.slice(-2).join(' › ') || '고시정보', value: String(node) });
+      return;
+    }
+    if (Array.isArray(node)) { node.forEach((v) => walk(v, path)); return; }
+    if (typeof node === 'object') {
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        if (SKIP.has(k)) continue;
+        walk(v, [...path, k]);
+      }
+    }
+  };
+  walk(notice, []);
+  return out;
+}
+
+const AGRI_WEIGHT = '농산물 중량';
+
+/** 맨 위 "필수 입력" 블록이 전담하는 항목인가 — namesKey 는 필수 구매옵션명 배열의 JSON */
+const topHandled = (namesKey: string, name: string) =>
+  name === AGRI_WEIGHT || (JSON.parse(namesKey) as string[]).includes(name);
+
+/** 순수 수량/개수 옵션 — 원본에 개수 표기가 없으면 1개로 봐도 되는 항목 (option-preview.ts isCountLikeOption 과 같은 규칙) */
+const isCountLikeName = (name: string) => /수량|개수|갯수|입수/.test(name) && !/중량|용량|무게|부피/.test(name);
+
+/**
+ * 추출기 경고에서 "억지 기본값/추출 실패" 필수옵션명을 뽑는다 (option-preview.ts placeholderOptionNames 와 같은 규칙).
+ * 예: `'개당 중량' → 기본값 "1g" 사용`, `필수 옵션 '개당 중량' 값을 추출할 수 없습니다.`
+ */
+function forcedDefaultNames(warnings: string[]): Set<string> {
+  const names = new Set<string>();
+  for (const w of warnings) {
+    if (!/기본값|추출할 수 없/.test(w) || /^택1 필수 옵션/.test(w)) continue;
+    for (const m of w.matchAll(/'([^']+)'/g)) {
+      for (const nm of m[1].split('/')) {
+        const t = nm.trim();
+        if (t && !isCountLikeName(t)) names.add(t);
+      }
+    }
+  }
+  return names;
+}
+
+/** 택1(하나만 채우면 되는) 구매옵션 묶음 — 쿠팡 groupNumber 우선, 없으면 추출기 경고의 'A/B' 목록으로 판단 */
+function choiceGroupsOf(opts: AttributeMeta[], warnings: string[]): string[][] {
+  const groups: string[][] = [];
+  const byGroup = new Map<string, string[]>();
+  for (const a of opts) {
+    if (!a.groupNumber || a.groupNumber === 'NONE') continue;
+    byGroup.set(a.groupNumber, [...(byGroup.get(a.groupNumber) || []), a.attributeTypeName]);
+  }
+  for (const names of byGroup.values()) if (names.length > 1) groups.push(names);
+  const known = new Set(opts.map((a) => a.attributeTypeName));
+  for (const w of warnings) {
+    const m = w.match(/^택1 필수 옵션 '([^']+)'/);
+    if (!m) continue;
+    const names = m[1].split('/').map((s) => s.trim()).filter((n) => known.has(n) && !groups.some((g) => g.includes(n)));
+    if (names.length > 1) groups.push(names);
+  }
+  return groups;
+}
+
+/** 아래 섹션의 빈 필수칸 자리 — 입력칸은 맨 위 "필수 입력" 한 곳에만 있다 */
+function GoTopHint() {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        const el = document.getElementById('pd-required');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setTimeout(() => (el?.querySelector('input, select') as HTMLElement | null)?.focus(), 350);
+      }}
+      className="flex-1 rounded border border-dashed border-red-300 bg-white px-2 py-1 text-left text-xs font-medium text-red-600 hover:bg-red-50"
+    >
+      ↑ 맨 위 &quot;필수 입력&quot;에서 입력
+    </button>
+  );
+}
+
 /* ─── 인라인 편집형 추출 옵션 태그 ─── */
 function EditableExtractedTag({
   name,
@@ -262,17 +355,20 @@ function RequiredBuyOptionField({
   value,
   ext,
   override,
+  optional,
   onCommit,
 }: {
   attr: AttributeMeta;
   value: string;
   ext: { name: string; value: string; unit?: string } | undefined;
   override: string | undefined;
+  /** 택1 그룹에서 다른 칸이 채워져 이 칸은 비워도 되는 경우 */
+  optional?: boolean;
   onCommit: (v: string) => void;
 }) {
   const name = attr.attributeTypeName;
   const unit = attr.basicUnit || '';
-  const empty = !value;
+  const empty = !value && !optional;
   const allowed = attr.attributeValues?.map((v) => v.attributeValueName) || [];
   const isEnum = allowed.length > 0;
 
@@ -282,7 +378,9 @@ function RequiredBuyOptionField({
   return (
     <div className={empty ? 'border-l-2 border-l-red-400 pl-2' : ''}>
       <div className="flex items-center justify-between mb-0.5">
-        <RequiredLabel empty={empty}>{name}{unit ? ` (${unit})` : ''}</RequiredLabel>
+        {optional
+          ? <OptionalLabel>{name}{unit ? ` (${unit})` : ''} · 택1</OptionalLabel>
+          : <RequiredLabel empty={empty}>{name}{unit ? ` (${unit})` : ''}</RequiredLabel>}
         {ext && override !== undefined && (
           <button
             type="button"
@@ -760,6 +858,74 @@ export default function CoupangFieldsSection({
     setTimeout(() => setBulkAppliedTip(null), 2500);
   }, [onBulkApplyAttribute, product.editedCategoryCode]);
 
+  // ─── 필수 구매옵션 — 입력칸은 맨 위 "필수 입력" 한 곳뿐 ───
+  //   같은 값(개당 중량·용량·수량)이 상단 박스·옵션 섹션·속성 섹션·옵션 태그 네 군데에 따로 떠서
+  //   서로 다른 숫자를 보여 주던 문제를 없앤다. 한 칸에 쓰면 구매옵션(editedBuyOptionValues)과
+  //   같은 이름의 속성(editedAttributeValues) 양쪽에 같은 값을 기록한다(둘 다 등록 서버로 간다).
+  const extractedOpts = meta?.extractedOptions || [];
+  const optionWarnings = meta?.optionWarnings || [];
+  const requiredBuyOptions = effectiveAttributeMeta.filter(
+    (a) => a.required && a.exposed === 'EXPOSED' && a.attributeTypeName !== AGRI_WEIGHT,
+  );
+  const buyOptNameKey = JSON.stringify(requiredBuyOptions.map((a) => a.attributeTypeName));
+  /** 맨 위 블록이 전담하는 항목 — 아래 속성 섹션·옵션 태그에서는 뺀다 */
+  const isTopHandled = (name: string) => topHandled(buyOptNameKey, name);
+  // 추출기가 값을 못 찾아 넣은 억지 기본값(예: 개당 중량 1g)은 값으로 치지 않는다 — 사람이 실제 값을 넣어야 한다
+  const forcedDefaults = forcedDefaultNames(optionWarnings);
+  const buyOptValue = (name: string): string => {
+    const ov = product.editedBuyOptionValues?.[name];
+    if (ov !== undefined) return ov.trim();
+    if (forcedDefaults.has(name)) return '';
+    const ext = extractedOpts.find((o) => o.name === name);
+    return ext ? String(ext.value) : '';
+  };
+  const choiceGroups = choiceGroupsOf(requiredBuyOptions, optionWarnings);
+  const blockerNames = new Set(buyOptionBlockers.map((b) => b.attributeTypeName));
+  const buyOptRows = requiredBuyOptions.map((attr) => {
+    const name = attr.attributeTypeName;
+    const value = buyOptValue(name);
+    const group = choiceGroups.find((g) => g.includes(name));
+    let state: 'ok' | 'missing' | 'alt' = value ? 'ok' : 'missing';
+    if (!value && group) {
+      // 택1 그룹은 하나만 채우면 된다. 아직 하나도 없으면 서버가 고른 칸(막힌 칸·기본값이 들어간 칸)만 묻는다.
+      if (group.some((n) => buyOptValue(n))) state = 'alt';
+      else {
+        const asked = group.filter((n) => blockerNames.has(n) || forcedDefaults.has(n) || extractedOpts.some((o) => o.name === n));
+        if (asked.length > 0 && !asked.includes(name)) state = 'alt';
+      }
+    }
+    return { attr, name, value, state };
+  });
+  const buyMissing = buyOptRows.filter((r) => r.state === 'missing').length;
+  // 농산물 중량 칸은 카테고리가 실제로 '농산물 중량' 옵션을 요구할 때만 띄운다(개당 중량과 겹쳐 보이던 문제)
+  const agriNeeded = effectiveAttributeMeta.length > 0
+    ? effectiveAttributeMeta.some((a) => a.required && a.exposed === 'EXPOSED' && a.attributeTypeName === AGRI_WEIGHT)
+    : isAgriProduct(product.editedCategoryName);
+  const agriWeightNow = resolveAgriWeight(product.editedDisplayProductName, product.name, product.editedAgriWeight);
+  const agriPending = agriNeeded && !agriWeightNow;
+  const commitBuyOpt = (name: string, raw: string) => {
+    const val = raw.trim();
+    const nextBuy = { ...(product.editedBuyOptionValues || {}) };
+    if (val) nextBuy[name] = val; else delete nextBuy[name];
+    onUpdate(product.uid, 'editedBuyOptionValues', nextBuy);
+    if (val && meta?.attributes.some((a) => a.name === name)) {
+      onUpdate(product.uid, 'editedAttributeValues', { ...(product.editedAttributeValues || {}), [name]: val });
+    }
+  };
+  // 아직 풀리지 않은 추출 경고만 보여 준다 — 사람이 값을 넣었거나 기본값 1개로 충분한 수량 경고는 뺀다
+  const openOptionWarnings = optionWarnings.filter((w) => {
+    const names = Array.from(w.matchAll(/'([^']+)'/g)).flatMap((m) => m[1].split('/').map((s) => s.trim())).filter(Boolean);
+    if (names.length === 0) return true;
+    if (names.some((n) => (product.editedBuyOptionValues?.[n] || '').trim())) return false;
+    if (names.every((n) => isCountLikeName(n))) return false;
+    if (names.includes(AGRI_WEIGHT) && !agriPending) return false;
+    return true;
+  });
+  const optionSummaryText = [
+    ...(agriNeeded && agriWeightNow ? [agriWeightNow] : []),
+    ...buyOptRows.filter((r) => r.value).map((r) => `${r.name} ${r.value}${r.attr.basicUnit || ''}`),
+  ].join(' · ');
+
   // ─── Required field missing counts ───
   const basicMissing = useMemo(() => {
     let count = 0;
@@ -773,15 +939,9 @@ export default function CoupangFieldsSection({
 
   const priceMissing = product.editedSellingPrice > 0 ? 0 : 1;
 
-  const optionMissing = useMemo(() => {
-    let count = 0;
-    const itemName = product.editedItemName ?? (firstItem?.itemName as string) ?? product.editedName;
-    if (!itemName) count++;
-    // 서버 미리보기가 감지한 옵션 경고 = 필수옵션(택1 포함)이 기본값/추출실패로 떨어진 상태.
-    //   카운트해서 "옵션 자동"이 초록(OK)으로 통과하지 않고 ⚠️ 로 뜨게 한다(쿠팡 필수옵션 누락 방지).
-    if (meta?.optionWarnings?.length) count += meta.optionWarnings.length;
-    return count;
-  }, [product.editedItemName, firstItem, product.editedName, meta?.optionWarnings]);
+  // 옵션 미해결 = 아이템명 + 맨 위 "필수 입력"에 남은 구매옵션(억지 기본값은 값으로 치지 않는다)
+  const optionMissing = (!(product.editedItemName ?? (firstItem?.itemName as string) ?? product.editedName) ? 1 : 0)
+    + buyMissing + (agriPending ? 1 : 0);
 
   const noticeMissing = useMemo(() => {
     if (!meta) return 0;
@@ -796,31 +956,25 @@ export default function CoupangFieldsSection({
     return count;
   }, [meta, product.editedNoticeValues]);
 
-  const attrMissing = useMemo(() => {
+  const attrMissing = (() => {
     if (!meta) return 0;
     let count = 0;
     for (const attr of meta.attributes) {
-      if (attr.required) {
+      if (attr.required && !topHandled(buyOptNameKey, attr.name)) {
         const val = product.editedAttributeValues?.[attr.name];
         if (!val) count++;
       }
     }
     return count;
-  }, [meta, product.editedAttributeValues]);
+  })();
 
   // 필수 속성/고시정보 존재 여부 (readiness 칩 표시 조건) + 미입력 항목 목록 (상단 노출용)
-  const requiredAttrCount = useMemo(
-    () => (meta ? meta.attributes.filter((a) => a.required).length : 0),
-    [meta],
-  );
+  const requiredAttrCount = meta ? meta.attributes.filter((a) => a.required && !topHandled(buyOptNameKey, a.name)).length : 0;
   const noticeFieldCount = useMemo(
     () => (meta ? meta.noticeCategories.reduce((s, c) => s + c.fields.length, 0) : 0),
     [meta],
   );
-  const missingRequiredAttrs = useMemo(
-    () => (meta ? meta.attributes.filter((a) => a.required && !(product.editedAttributeValues?.[a.name])) : []),
-    [meta, product.editedAttributeValues],
-  );
+  const missingRequiredAttrs = meta ? meta.attributes.filter((a) => a.required && !topHandled(buyOptNameKey, a.name) && !(product.editedAttributeValues?.[a.name])) : [];
   // 자동기입했지만 "추정(불확실)"한 ENUM 속성 — meta.attributes 에서 해당 항목(허용값 포함)만 추림
   const uncertainAttrs = useMemo(
     () => {
@@ -849,32 +1003,8 @@ export default function CoupangFieldsSection({
     return out;
   }, [meta, product.editedNoticeValues]);
 
-  // 필수 구매옵션 중 비어 있는 것 — 상단 "필수 미입력" 목록에 같이 올려 한 곳에서 다 채우게 한다
-  const pendingBuyOpts = useMemo(() => {
-    const extracted = meta?.extractedOptions || [];
-    return effectiveAttributeMeta.filter((a) => {
-      if (!a.required || a.exposed !== 'EXPOSED' || a.attributeTypeName === '농산물 중량') return false;
-      const name = a.attributeTypeName;
-      const ext = extracted.find((o) => o.name === name);
-      const value = product.editedBuyOptionValues?.[name] ?? (ext ? String(ext.value) : '');
-      return !String(value).trim();
-    });
-  }, [meta, product.editedBuyOptionValues]);
-  // 같은 이름의 필수 속성(상단 목록)과 구매옵션은 같은 값을 쓰므로 한쪽에 쓰면 다른 쪽도 채운다
-  const pendingBuyOptsOnly = useMemo(
-    () => pendingBuyOpts.filter((a) => !missingRequiredAttrs.some((m) => m.name === a.attributeTypeName)),
-    [pendingBuyOpts, missingRequiredAttrs],
-  );
-  const pendingBuyNames = useMemo(() => new Set(pendingBuyOpts.map((a) => a.attributeTypeName)), [pendingBuyOpts]);
-  const writeBuyOpt = useCallback((name: string, v: string) => {
-    const next = { ...(product.editedBuyOptionValues || {}) };
-    if (v) next[name] = v; else delete next[name];
-    onUpdate(product.uid, 'editedBuyOptionValues', next);
-  }, [product.uid, product.editedBuyOptionValues, onUpdate]);
-  const handleBuyOptChange = useCallback((name: string, v: string) => {
-    writeBuyOpt(name, v);
-    if (v && meta?.attributes.some((a) => a.name === name && a.required)) handleAttributeChange(name, v);
-  }, [writeBuyOpt, meta, handleAttributeChange]);
+
+  const requiredMissingTotal = buyMissing + (agriPending ? 1 : 0) + missingRequiredAttrs.length + missingRequiredNotices.length;
 
   // Section refs for scroll-to
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -885,7 +1015,6 @@ export default function CoupangFieldsSection({
 
   // Quick summary items — 핵심 값(노출명/가격/옵션 등)을 한눈에 보이게 실제 값 표시
   const displayName = product.editedDisplayProductName ?? '';
-  const isAgri = isAgriProduct(product.editedCategoryName);
   const agriResolved = resolveAgriWeight(product.editedDisplayProductName, product.name, product.editedAgriWeight);
   // 사용자가 명시적으로 비운 buyOption — 차단 가드 발동 조건과 일치
   const userClearedBuyOpts = Object.entries(product.editedBuyOptionValues || {})
@@ -895,17 +1024,18 @@ export default function CoupangFieldsSection({
   const userFilledBuyOpts = Object.entries(product.editedBuyOptionValues || {})
     .filter(([, v]) => !!v?.trim());
 
-  const optionOk = (!isAgri || !!agriResolved) && userClearedBuyOpts.length === 0;
+  const optionOk = !agriPending && buyMissing === 0 && userClearedBuyOpts.length === 0;
   const optionValue: string = (() => {
-    if (isAgri && !agriResolved) return '중량 미확정';
+    if (agriPending) return '중량 미확정';
+    if (buyMissing > 0) return `${buyOptRows.find((r) => r.state === 'missing')?.name ?? '옵션'} 미입력`;
     if (userClearedBuyOpts.length > 0) return `${userClearedBuyOpts[0]} 비움`;
     const parts: string[] = [];
-    if (agriResolved) parts.push(agriResolved);
+    if (agriNeeded && agriResolved) parts.push(agriResolved);
     for (const [k, v] of userFilledBuyOpts.slice(0, 2)) parts.push(`${k}:${v}`);
     return parts.length > 0 ? parts.join(' / ') : '자동';
   })();
 
-  const summaryItems: QuickSummaryItem[] = useMemo(() => {
+  const summaryItems: QuickSummaryItem[] = (() => {
     const base: QuickSummaryItem[] = [
       {
         label: '노출상품명',
@@ -923,7 +1053,7 @@ export default function CoupangFieldsSection({
         label: '옵션',
         value: optionValue,
         ok: optionOk,
-        sectionId: 'option',
+        sectionId: 'required',
       },
       {
         label: '카테고리',
@@ -962,7 +1092,7 @@ export default function CoupangFieldsSection({
       });
     }
     return base;
-  }, [displayName, product.editedSellingPrice, optionValue, optionOk, product.editedCategoryCode, product.editedCategoryName, imageItems.length, product.editedBrand, meta, requiredAttrCount, noticeFieldCount, attrMissing, noticeMissing]);
+  })();
 
   return (
     <div className="space-y-2.5">
@@ -974,7 +1104,7 @@ export default function CoupangFieldsSection({
         sourceUrl={product.sourceUrl}
         missingAttrs={missingRequiredAttrs.length}
         missingNotices={missingRequiredNotices.length}
-        missingBuyOpts={pendingBuyOptsOnly.length}
+        missingBuyOpts={buyMissing + (agriPending ? 1 : 0)}
         onOpenDetailTab={onOpenDetailTab}
         originalOptions={(product.catalogSource?.options ?? []).map((option) => typeof option === 'string' ? option
           : option && typeof option === 'object'
@@ -998,47 +1128,129 @@ export default function CoupangFieldsSection({
           >
             원본 페이지 옆에 띄우기 (왼쪽 창)
           </button>
-          <div className="mt-2 space-y-1 whitespace-pre-wrap break-words">
-            {product.catalogSource.options.map((option, i) => (
-              <p key={i}>{typeof option === 'string' ? option : option && typeof option === 'object'
-                ? Object.values(option).filter((v) => typeof v === 'string' || typeof v === 'number').join(' · ') : ''}</p>
-            ))}
-            <p>{typeof product.catalogSource.notice === 'string' ? product.catalogSource.notice
-              : product.catalogSource.notice && typeof product.catalogSource.notice === 'object'
-                ? Object.entries(product.catalogSource.notice).map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`).join('\n')
-                : '수집된 고시정보가 없습니다.'}</p>
+          <div className="mt-2 space-y-3">
+            {(() => {
+              const optTexts = product.catalogSource.options.map((o) => typeof o === 'string' ? o : JSON.stringify(o));
+              const notice = noticeRows(product.catalogSource.notice);
+              const texts = [product.name, product.catalogSource.categoryPath, ...optTexts, ...notice.map((r) => `${r.label} ${r.value}`)].join(' | ');
+              const vol = Array.from(new Set(Array.from(texts.matchAll(/(\d+(?:\.\d+)?)\s*(kg|g|ml|mL|L|l)\b/gi)).map((m) => m[0].replace(/\s+/g, '')))).slice(0, 4);
+              const cnt = Array.from(new Set(Array.from(texts.matchAll(/(\d+)\s*(개|팩|봉|입|EA|세트|병|캔|포)\b/gi)).map((m) => m[0].replace(/\s+/g, '')))).slice(0, 4);
+              const noticeKeyRows = notice.filter((r) => /용량|중량|수량|개수|내용량/.test(r.label)).slice(0, 4);
+              return (
+                <div className="rounded-md border-2 border-blue-400 bg-white p-2.5 space-y-1">
+                  <p className="text-sm font-bold text-blue-900">핵심 수치 (원본 기준)</p>
+                  <p className="text-base text-gray-900">
+                    <span className="font-semibold">용량: </span>
+                    {vol.length ? vol.join(' · ') : <span className="font-semibold text-red-600">원본에서 못 찾음 — 원본 페이지에서 확인</span>}
+                  </p>
+                  <p className="text-base text-gray-900">
+                    <span className="font-semibold">개수: </span>
+                    {cnt.length ? cnt.join(' · ') : <span className="font-semibold text-red-600">원본에서 못 찾음 — 원본 페이지에서 확인</span>}
+                  </p>
+                  {noticeKeyRows.map((r, i) => (
+                    <p key={i} className="text-sm text-gray-800">{r.label}: {r.value}</p>
+                  ))}
+                </div>
+              );
+            })()}
+            <div>
+              <p className="text-sm font-bold text-blue-900 mb-1">원본 옵션 (네이버 수집값)</p>
+              {product.catalogSource.options.length === 0 ? (
+                <p className="text-sm text-gray-600">수집된 옵션이 없습니다.</p>
+              ) : (
+                <ul className="space-y-1 rounded-md bg-white p-2 border border-blue-100">
+                  {product.catalogSource.options.map((option, i) => {
+                    const text = typeof option === 'string' ? option : option && typeof option === 'object'
+                      ? Object.values(option).filter((v) => typeof v === 'string' || typeof v === 'number').join(' · ') : '';
+                    return text ? <li key={i} className="text-sm font-semibold text-gray-900">· {text}</li> : null;
+                  })}
+                </ul>
+              )}
+            </div>
+            <div>
+              <p className="text-sm font-bold text-blue-900 mb-1">원본 고시정보</p>
+              {noticeRows(product.catalogSource.notice).length === 0 ? (
+                <p className="text-sm text-gray-600">수집된 고시정보가 없습니다.</p>
+              ) : (
+                <dl className="grid grid-cols-1 gap-1 rounded-md bg-white p-2 border border-blue-100">
+                  {noticeRows(product.catalogSource.notice).map((r, i) => (
+                    <div key={i} className="text-sm">
+                      <dt className="inline font-semibold text-gray-700">{r.label}: </dt>
+                      <dd className="inline text-gray-900">{r.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </div>
           </div>
         </details>
       )}
 
-      {/* 필수 미입력 — 등록 차단 항목을 스크롤 없이 맨 위에서 바로 채우게 노출 */}
-      {meta && (missingRequiredAttrs.length > 0 || missingRequiredNotices.length > 0 || pendingBuyOptsOnly.length > 0) && (
-        <div id="pd-required" className="rounded-lg border-2 border-red-300 bg-red-50/60 p-3 mb-3">
+      {/* 필수 입력 — 등록에 꼭 필요한 값은 전부 이 한 곳에서만 입력한다(아래 섹션에는 같은 칸을 두지 않는다).
+          구매옵션은 채운 뒤에도 여기 남아 있어 수정도 여기서 한다. */}
+      {meta && (requiredMissingTotal > 0 || buyOptRows.length > 0 || agriNeeded) && (
+        <div
+          id="pd-required"
+          ref={(el) => { sectionRefs.current['required'] = el; }}
+          data-field-scope
+          className={`rounded-lg border-2 p-3 mb-3 ${requiredMissingTotal > 0 ? 'border-red-300 bg-red-50/60' : 'border-emerald-300 bg-emerald-50/50'}`}
+        >
           <div className="flex items-center gap-1.5 mb-2">
-            <AlertTriangle className="w-3.5 h-3.5 text-red-500" />
-            <span className="text-xs font-semibold text-red-700">
-              필수 미입력 — 등록 차단 ({missingRequiredAttrs.length + missingRequiredNotices.length + pendingBuyOptsOnly.length}개) · 여기서 한 번에 입력
+            {requiredMissingTotal > 0
+              ? <AlertTriangle className="w-4 h-4 text-red-500" />
+              : <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+            <span className={`text-sm font-bold ${requiredMissingTotal > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+              {requiredMissingTotal > 0
+                ? `필수 입력 — 빨간 칸 ${requiredMissingTotal}개만 채우면 됩니다`
+                : '필수 입력 완료 — 값을 고칠 때도 여기서'}
             </span>
           </div>
-          <div className="space-y-1.5">
+          {buyOptionBlockers.length > 0 && (
+            <p className="text-xs text-red-700 mb-2">
+              쿠팡은 구매옵션 값으로 &quot;상세페이지 참조&quot; 같은 문구를 받지 않습니다. 원본 페이지를 보고 실제 숫자를 넣어주세요.
+            </p>
+          )}
+          <div className="space-y-2.5">
+            {agriNeeded && <WeightOptionField product={product} onUpdate={onUpdate} />}
+            {buyOptRows.map((r) => {
+              const ext = forcedDefaults.has(r.name) ? undefined : extractedOpts.find((o) => o.name === r.name);
+              return (
+                <div key={`buy:${r.name}`}>
+                  <RequiredBuyOptionField
+                    attr={r.attr}
+                    value={r.value}
+                    ext={ext}
+                    override={product.editedBuyOptionValues?.[r.name]}
+                    optional={r.state === 'alt'}
+                    onCommit={(v) => commitBuyOpt(r.name, v)}
+                  />
+                  {r.state === 'alt' && (
+                    <p className="text-[11px] text-gray-500 mt-0.5">택1 항목 — 다른 칸에 값을 넣었으면 비워 두세요.</p>
+                  )}
+                  {r.state === 'missing' && forcedDefaults.has(r.name) && (
+                    <p className="text-[11px] text-red-600 mt-0.5">상품명에서 값을 찾지 못했습니다. 원본 페이지의 실제 값을 넣어주세요.</p>
+                  )}
+                </div>
+              );
+            })}
             {missingRequiredAttrs.map((attr) => (
               // key는 attr.name(안정) — index 키를 쓰면 필드를 채워 리스트에서 빠질 때
               // 형제들의 index가 밀려 리마운트되며 포커스 손실·한글 IME 조합이 끊긴다.
               <div key={attr.name} className="flex items-center gap-2 border-l-2 border-l-red-400 pl-2">
-                <label className="text-[10px] w-28 shrink-0 truncate text-red-600 font-medium" title={attr.name}>
+                <label className="text-xs w-32 shrink-0 truncate text-red-600 font-medium" title={attr.name}>
                   {attr.name}<span className="text-red-500">*</span>
                 </label>
                 <AttrControl
                   attr={attr}
                   value={product.editedAttributeValues?.[attr.name] ?? ''}
                   required
-                  onChange={(v) => { handleAttributeChange(attr.name, v); if (v && pendingBuyNames.has(attr.name)) writeBuyOpt(attr.name, v); }}
+                  onChange={(v) => handleAttributeChange(attr.name, v)}
                 />
               </div>
             ))}
             {missingRequiredNotices.map((n) => (
               <div key={n.key} className="flex items-center gap-2 border-l-2 border-l-red-400 pl-2">
-                <label className="text-[10px] w-28 shrink-0 truncate text-red-600 font-medium" title={`${n.ncName} · ${n.fieldName}`}>
+                <label className="text-xs w-32 shrink-0 truncate text-red-600 font-medium" title={`${n.ncName} · ${n.fieldName}`}>
                   {n.fieldName}<span className="text-red-500">*</span>
                 </label>
                 <DraftTextInput
@@ -1050,28 +1262,14 @@ export default function CoupangFieldsSection({
               </div>
             ))}
           </div>
-          {pendingBuyOptsOnly.length > 0 && (
-            <div className="space-y-1.5 mt-2">
-              {pendingBuyOptsOnly.map((a) => {
-                const name = a.attributeTypeName;
-                return (
-                  <div key={`buy:${name}`} className="flex items-center gap-2 border-l-2 border-l-amber-500 pl-2">
-                    <label className="text-sm w-40 shrink-0 font-semibold text-amber-900" title={name}>
-                      {name}<span className="text-red-600">*</span>{' '}
-                      <span className="text-[11px] font-normal text-amber-700">구매옵션</span>
-                    </label>
-                    <DraftTextInput
-                      value={product.editedBuyOptionValues?.[name] ?? ''}
-                      onCommit={(v) => handleBuyOptChange(name, v.trim())}
-                      className="flex-1 px-3 py-2 border border-red-300 bg-white rounded text-sm focus:ring-1 focus:ring-[#E31837] outline-none"
-                      placeholder="쿠팡 옵션값 (예: 100, 500)"
-                    />
-                  </div>
-                );
-              })}
+          {openOptionWarnings.length > 0 && (
+            <div className="mt-2 space-y-0.5">
+              {openOptionWarnings.map((w, i) => (
+                <p key={i} className="text-[11px] text-red-600">· {w}</p>
+              ))}
             </div>
           )}
-          <p className="text-xs text-red-600/90 mt-1.5">채우면 자동으로 사라지고 아래 해당 섹션·상단 상태에 반영됩니다.</p>
+          <p className="text-xs text-gray-600 mt-2">필수값 입력칸은 여기 한 곳뿐입니다. Enter 로 다음 칸으로 넘어갑니다.</p>
         </div>
       )}
 
@@ -1468,77 +1666,25 @@ export default function CoupangFieldsSection({
           />
         </div>
 
-        {/* 중량/용량 옵션값 — 항상 편집 가능 (단일 100g 같은 것도 여기서 수정, 후보 칩 클릭) */}
-        <WeightOptionField product={product} onUpdate={onUpdate} />
-
-        {/* 옵션 자동추출 경고 — 서버(미리보기)가 필수옵션을 기본값/추출실패로 채운 경우.
-            "자동"으로 잘못 올라가는 걸 막기 위해 빨갛게 노출 + 위 입력칸에서 실제값 입력 유도. */}
-        {meta?.optionWarnings && meta.optionWarnings.length > 0 && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 space-y-1">
-            <p className="text-[11px] font-bold text-red-700 flex items-center gap-1">
-              <AlertTriangle className="w-3 h-3" /> 옵션 자동값 경고 — 등록 전 실제값 입력 필요
-            </p>
-            {meta.optionWarnings.map((w, i) => (
-              <p key={i} className="text-[11px] text-red-600">· {w}</p>
-            ))}
-            <p className="text-[10px] text-red-500 mt-0.5">
-              위 &quot;중량/용량&quot; 또는 아래 &quot;필수 구매옵션&quot;에 실제값을 넣으면 사라집니다. (안 넣으면 쿠팡에 기본값으로 등록됨)
-            </p>
+        {/* 중량·용량·수량 같은 필수 옵션값의 입력칸은 맨 위 "필수 입력" 한 곳에만 있다.
+            예전엔 여기(중량칸·필수 구매옵션 박스)와 속성 섹션에도 같은 칸이 따로 떠서 어디에 넣어야 하는지 헷갈렸다. */}
+        {(buyOptRows.length > 0 || agriNeeded) && (
+          <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 flex items-center justify-between gap-2">
+            <span>
+              옵션값: <span className="font-semibold text-gray-900">{optionSummaryText || '미입력'}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => scrollToSection('required')}
+              className="shrink-0 rounded border border-gray-300 bg-white px-2 py-1 text-[11px] font-semibold text-gray-800 hover:bg-gray-100"
+            >
+              맨 위 &quot;필수 입력&quot;에서 수정
+            </button>
           </div>
         )}
 
-        {/* 필수 구매옵션(쿠팡 카테고리 정의) — 쿠팡윙 옵션 용량 오류 직접 수정 영역.
-            attributeMeta.exposed='EXPOSED' && required → 필수 buyOption.
-            농산물 중량은 별도 영역(editedAgriWeight)에서 이미 다루므로 여기선 제외하여 중복 방지. */}
-        {(() => {
-          const requiredBuyOptions = effectiveAttributeMeta.filter(
-            (a) => a.required && a.exposed === 'EXPOSED' && a.attributeTypeName !== '농산물 중량',
-          );
-          if (requiredBuyOptions.length === 0) return null;
-          const extracted = meta?.extractedOptions || [];
-          return (
-            <div data-field-scope className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-amber-900">
-                  필수 구매옵션 ({requiredBuyOptions.length}개) — 쿠팡윙 옵션 용량 오류 시 여기서 수정
-                </span>
-                <span className="text-[10px] text-amber-700">미입력 시 등록 차단</span>
-              </div>
-              {buyOptionBlockers.length > 0 && (
-                <div className="rounded-md border border-red-300 bg-red-50 px-2.5 py-2 text-[11px] text-red-700">
-                  <span className="font-bold">지금 이 상품은 등록이 막혀 있습니다.</span>{' '}
-                  {buyOptionBlockers.map((b) => b.attributeTypeName).join(', ')} 값을 아래에 직접 입력해주세요.
-                  <div className="text-[10px] text-red-500 mt-0.5">
-                    쿠팡은 구매옵션 값으로 &quot;상세페이지 참조&quot; 같은 문구를 받지 않습니다.
-                  </div>
-                </div>
-              )}
-              {requiredBuyOptions.map((attr) => {
-                const name = attr.attributeTypeName;
-                const ext = extracted.find((o) => o.name === name);
-                const override = product.editedBuyOptionValues?.[name];
-                const value = override ?? (ext ? String(ext.value) : '');
-                return (
-                  <RequiredBuyOptionField
-                    key={name}
-                    attr={attr}
-                    value={value}
-                    ext={ext}
-                    override={override}
-                    onCommit={(v) => {
-                      const next = { ...(product.editedBuyOptionValues || {}) };
-                      if (v) next[name] = v; else delete next[name];
-                      onUpdate(product.uid, 'editedBuyOptionValues', next);
-                    }}
-                  />
-                );
-              })}
-            </div>
-          );
-        })()}
-
         {/* 추출된 옵션 태그 — 클릭해서 인라인 편집 */}
-        {meta && meta.extractedOptions.length > 0 && (
+        {meta && meta.extractedOptions.some((opt) => !isTopHandled(opt.name)) && (
           <div className="mt-2">
             <div className="flex items-center justify-between mb-1">
               <OptionalLabel>추출된 옵션 태그 <span className="text-gray-400 font-normal">(클릭해서 수정)</span></OptionalLabel>
@@ -1554,7 +1700,7 @@ export default function CoupangFieldsSection({
               </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {meta.extractedOptions.map((opt, i) => {
+              {meta.extractedOptions.filter((opt) => !isTopHandled(opt.name)).map((opt, i) => {
                 const override = product.editedAttributeValues?.[opt.name];
                 const displayValue = override ?? String(opt.value);
                 const edited = override !== undefined && override !== String(opt.value);
@@ -1642,15 +1788,15 @@ export default function CoupangFieldsSection({
                         <label className={`text-[10px] w-28 shrink-0 pt-1.5 truncate ${isEmpty ? 'text-red-600 font-medium' : 'text-gray-500'}`} title={f.noticeCategoryDetailName}>
                           {f.noticeCategoryDetailName}<span className="text-red-500">*</span>
                         </label>
-                        <DraftTextInput
-                          value={val}
-                          onCommit={(v) => handleNoticeChange(key, v)}
-                          className={`flex-1 px-2 py-1 border rounded text-xs focus:ring-1 focus:ring-[#E31837] outline-none ${
-                            isEmpty ? 'border-red-300 bg-red-50' :
-                            editedValue !== undefined && editedValue !== f.content ? 'border-[#E31837] bg-red-50/30' :
-                            'border-gray-200'
-                          }`}
-                        />
+                        {isEmpty ? <GoTopHint /> : (
+                          <DraftTextInput
+                            value={val}
+                            onCommit={(v) => handleNoticeChange(key, v)}
+                            className={`flex-1 px-2 py-1 border rounded text-xs focus:ring-1 focus:ring-[#E31837] outline-none ${
+                              editedValue !== undefined && editedValue !== f.content ? 'border-[#E31837] bg-red-50/30' : 'border-gray-200'
+                            }`}
+                          />
+                        )}
                       </div>
                     );
                   })}
@@ -1683,7 +1829,12 @@ export default function CoupangFieldsSection({
           <p className="text-xs text-gray-400 py-2">카테고리를 먼저 선택하세요</p>
         ) : meta.attributes.length > 0 ? (
           <div className="space-y-1.5">
-            {meta.attributes.map((attr) => {
+            {buyOptRows.length > 0 && (
+              <p className="text-[11px] text-gray-500">
+                {buyOptRows.map((r) => r.name).join(' · ')} 은(는) 맨 위 &quot;필수 입력&quot;에서만 입력합니다.
+              </p>
+            )}
+            {meta.attributes.filter((attr) => !isTopHandled(attr.name)).map((attr) => {
               const editedValue = product.editedAttributeValues?.[attr.name] ?? '';
               const isEmpty = attr.required && !editedValue;
 
@@ -1692,12 +1843,17 @@ export default function CoupangFieldsSection({
                   <label className={`text-[10px] w-28 shrink-0 truncate ${attr.required ? (isEmpty ? 'text-red-600 font-medium' : 'text-gray-700 font-medium') : 'text-gray-500'}`} title={attr.name}>
                     {attr.name}{attr.required && <span className="text-red-500">*</span>}
                   </label>
-                  <AttrControl
-                    attr={attr}
-                    value={editedValue}
-                    required={!!attr.required}
-                    onChange={(v) => handleAttributeChange(attr.name, v)}
-                  />
+                  {isEmpty ? (
+                    // 비어 있는 필수값의 입력칸은 맨 위 한 곳에만 둔다 — 여기엔 위치만 알려 준다
+                    <GoTopHint />
+                  ) : (
+                    <AttrControl
+                      attr={attr}
+                      value={editedValue}
+                      required={!!attr.required}
+                      onChange={(v) => handleAttributeChange(attr.name, v)}
+                    />
+                  )}
                   {onBulkApplyAttribute && editedValue && product.editedCategoryCode && (
                     <button
                       onClick={() => handleBulkApply(attr.name, editedValue)}

@@ -222,7 +222,7 @@ export async function POST(req: NextRequest) {
       if (!(e instanceof UnresolvedBuyOptionError)) throw e;
       blockers = e.attributeTypeNames.map((name) => ({
         attributeTypeName: name,
-        reason: '상품정보에서 값을 찾지 못했습니다. "옵션/아이템 > 필수 구매옵션"에 직접 입력해주세요.',
+        reason: '상품정보에서 값을 찾지 못했습니다. 상품 정보 탭 맨 위 "필수 입력"에 직접 입력해주세요.',
       }));
     }
 

@@ -3690,7 +3690,7 @@ export function useBulkRegisterActions() {
         `· ${(p.editedDisplayProductName || p.name).slice(0, 36)} → ${missing.join(', ')}`,
       ).join('\n');
       const more = buyOptUnresolved.length > 5 ? `\n... 외 ${buyOptUnresolved.length - 5}개` : '';
-      alert(`필수 구매옵션이 비어 있는 상품 ${buyOptUnresolved.length}개가 있습니다.\n각 상품을 펼쳐 "옵션/아이템 > 필수 구매옵션"을 입력하거나 ↺ 자동값으로 되돌려 주세요.\n\n${sample}${more}`);
+      alert(`필수 구매옵션이 비어 있는 상품 ${buyOptUnresolved.length}개가 있습니다.\n각 상품을 펼쳐 맨 위 "필수 입력"에 값을 넣거나 ↺ 자동값으로 되돌려 주세요.\n\n${sample}${more}`);
       return;
     }
 

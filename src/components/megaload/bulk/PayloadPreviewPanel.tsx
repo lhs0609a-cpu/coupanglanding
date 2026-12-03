@@ -145,7 +145,7 @@ export default function PayloadPreviewPanel({ loading, data, error }: PayloadPre
                 ))}
               </ul>
               <div className="mt-1 text-[11px] text-red-600">
-                &quot;상품 정보&quot; 탭 &gt; 옵션/아이템 &gt; 필수 구매옵션 에서 값을 넣으면 사라집니다.
+                &quot;상품 정보&quot; 탭 맨 위 &quot;필수 입력&quot;에서 값을 넣으면 사라집니다.
               </div>
             </div>
           </div>
