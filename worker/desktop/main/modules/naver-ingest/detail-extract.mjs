@@ -278,6 +278,49 @@ export const extractDetailJs = `
   const categoryPath = [cat.wholeCategoryName, cat.categoryName, P.wholeCategoryName]
     .filter(Boolean)[0] || '';
 
+  // ── 옵션·가격 원본 보존 ────────────────────────────────────────────────
+  // 위 options 는 조합형(optionCombinations)만 읽는다. 버튼형처럼 다른 자리에 실려 오는 옵션은
+  // 이름도 가격도 통째로 빠져서(실측 2026-12-03: 1kg/3kg/5kg 옵션이 있는 상품이 options=[] 로 저장),
+  // 등록 단계가 중량을 알 길이 없었다. 필드명을 추측해 해석하지 않고 **원본을 그대로** 올린다 —
+  // 해석은 서버가 실제 값을 보고 한다. 여기서 실패해도 기존 수집은 그대로 간다.
+  let optionRaw = null;
+  let priceRaw = null;
+  let optionsComplete = true;
+  try {
+    const has = (k, w) => String(k).toLowerCase().indexOf(w) >= 0;
+    const raw = {};
+    let budget = 60000;
+    let otherOptionData = false;
+    for (const k of Object.keys(P)) {
+      if (!(has(k, 'option') || has(k, 'supplement') || has(k, 'standard') || has(k, 'groupproduct'))) continue;
+      const v = P[k];
+      if (v == null) continue;
+      const s = JSON.stringify(v);
+      if (!s) continue;
+      const filled = Array.isArray(v) ? v.length > 0 : (typeof v === 'object' ? Object.keys(v).length > 0 : false);
+      if (filled && k !== 'optionCombinations') otherOptionData = true;
+      if (s.length <= budget) { raw[k] = v; budget -= s.length; }
+      else raw[k] = { truncated: true, length: s.length, head: s.slice(0, 2000) };
+    }
+    optionRaw = raw;
+    // 옵션이 있다고 표시됐는데 읽어낸 것이 없으면 "불완전" — 등록 쪽이 값을 지어내지 않게 알린다.
+    optionsComplete = options.length > 0 || !(P.optionUsable === true || otherOptionData);
+
+    const pr = {};
+    const pick = (o, pre) => {
+      if (!o || typeof o !== 'object') return;
+      for (const k of Object.keys(o)) {
+        const v = o[k];
+        if (typeof v !== 'number') continue;
+        if (has(k, 'price') || has(k, 'discount') || has(k, 'amount')) pr[pre + k] = v;
+      }
+    };
+    pick(P, '');
+    pick(P.benefitsView, 'benefitsView.');
+    pick(P.benefitsPolicy, 'benefitsPolicy.');
+    priceRaw = pr;
+  } catch (e) { /* 원본 보존 실패는 수집 실패가 아니다 */ }
+
   if (blockedResponse) return { name: null, error: '상품 부가정보 API 차단 ' + blockedResponse.status,
     status: blockedResponse.status, body: blockedResponse.body };
 
@@ -292,6 +335,7 @@ export const extractDetailJs = `
     categoryPath,
     categoryId: cat.categoryId || cat.wholeCategoryId || '',
     options,
+    optionRaw, priceRaw, optionsComplete,
     detailText: detailText.slice(0, 20000),
     detailImages: detailImages.slice(0, 60),
     mainImages: mainImages.slice(0, 20),

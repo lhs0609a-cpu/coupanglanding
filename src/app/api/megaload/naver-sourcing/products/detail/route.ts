@@ -6,6 +6,12 @@ import { pgSafe } from '@/lib/megaload/pg-safe-text';
 export const maxDuration = 30;
 export const dynamic = 'force-dynamic';
 
+/** JSON 으로 max 자를 넘으면 버린다(null). 상품당 수 KB 라는 저장 전제를 지키기 위한 상한. */
+function boundedJson(value: unknown, max: number): unknown {
+  if (value == null || typeof value !== 'object') return null;
+  try { return JSON.stringify(value).length <= max ? value : null; } catch { return null; }
+}
+
 /**
  * POST — 상세 추출 결과를 수집물에 반영한다.
  *
@@ -60,6 +66,12 @@ export async function POST(request: NextRequest) {
     categoryPath?: string;
     categoryId?: string;
     options?: Array<{ optionName: string; price: number; stock: number; soldOut: boolean }>;
+    /** 네이버 상품 응답의 옵션 관련 필드 원본 — options 는 조합형만 담으므로, 다른 유형은 여기에만 있다. */
+    optionRaw?: unknown;
+    /** 네이버 상품 응답의 가격 관련 숫자 필드 원본(판매가·할인가 등). */
+    priceRaw?: unknown;
+    /** false = 옵션이 있다고 표시됐는데 options 로 읽어내지 못했다. */
+    optionsComplete?: boolean;
     detailText?: string;
     reviewTexts?: Array<{ text?: string; score?: number; best?: boolean }>;
     notice?: unknown;
@@ -120,6 +132,10 @@ export async function POST(request: NextRequest) {
     detail_at: new Date().toISOString(),
     detail: {
       options: body.options ?? [],
+      // 원본은 크기를 묶어 그대로 둔다 — 해석 규칙은 실제 값을 보고 서버에서 만든다.
+      optionRaw: boundedJson(body.optionRaw, 80_000),
+      priceRaw: boundedJson(body.priceRaw, 4_000),
+      optionsComplete: body.optionsComplete !== false,
       detailText: (body.detailText || '').slice(0, 20000),
       reviewTexts: Array.isArray(body.reviewTexts) ? body.reviewTexts.filter((s) => s && typeof s.text === 'string').slice(0, 100)
         .map((s) => ({ text: s.text!.slice(0, 2000), score: Number(s.score) || 0, best: s.best === true })) : [],

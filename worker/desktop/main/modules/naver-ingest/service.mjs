@@ -833,6 +833,10 @@ async function uploadDetail(result, data) {
     categoryPath: data.categoryPath,
     categoryId: data.categoryId,
     options: data.options,
+    // 옵션·가격 원본 — 서버가 실제 값을 보고 해석한다(조합형이 아닌 옵션은 options 에 안 잡힌다).
+    optionRaw: data.optionRaw ?? null,
+    priceRaw: data.priceRaw ?? null,
+    optionsComplete: data.optionsComplete !== false,
     detailText: data.detailText,
     reviewTexts: data.reviewTexts,
     notice: data.notice,
