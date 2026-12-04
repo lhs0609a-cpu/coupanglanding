@@ -11,7 +11,7 @@ import { logSystemError, logSystemWarn } from '@/lib/utils/system-log';
 // generateProductStoriesBatch 는 generateAiContent=true 일 때만 dynamic import — Gemini SDK 로드 비용 cold start 절감.
 import { buildProductPayload } from '@/lib/megaload/services/preflight-builder';
 import { planVariants, naverProductNoFromUrl } from '@/lib/megaload/services/source-variants';
-import { buildOptionPreview, baseOptionNames, singleNoticeWeight } from '@/lib/megaload/services/option-preview';
+import { buildOptionPreview, buildSourceHint, type SourceDetailRow } from '@/lib/megaload/services/option-preview';
 import { normalizeCertifications, groundCertifications } from '@/lib/megaload/services/cert-normalizer';
 import { enqueueAutoReplication, enqueueSelectedReplication } from '@/lib/megaload/services/replication-enqueue';
 import type { Channel } from '@/lib/megaload/types';
@@ -327,16 +327,17 @@ async function resolveRegistrationOptions(
 ): Promise<{ error?: string; note?: string }> {
   if (product.optionVariants && product.optionVariants.length > 0) return {};   // 호출부가 이미 옵션별로 보냄
   const naverNo = naverProductNoFromUrl(product.sourceUrl);
-  let src: { options: unknown; notice: unknown } | null = null;
+  // 수집기가 못 읽은 옵션(조합형 외)은 optionRaw 에서, 중량은 고시·상세 본문에서 보충한다(미리보기와 같은 함수).
+  let src: ReturnType<typeof buildSourceHint> | null = null;
   if (naverNo) {
     try {
       const { data } = await service.from('sh_naver_sourcing_products')
-        .select('options:detail->options, notice:detail->notice')
+        .select('options:detail->options, optionRaw:detail->optionRaw, optionsComplete:detail->optionsComplete, notice:detail->notice, detailText:detail->>detailText')
         .eq('product_no', naverNo)
         .order('detail_at', { ascending: false, nullsFirst: false })
         .limit(1);
-      const row = (data || [])[0] as { options: unknown; notice: unknown } | undefined;
-      if (row) src = row;
+      const row = (data || [])[0] as SourceDetailRow | undefined;
+      if (row) src = buildSourceHint(row);
     } catch (e) {
       console.warn('[batch] 네이버 원본 조회 실패 — 상품명만으로 확정 시도:', e instanceof Error ? e.message : e);
     }
@@ -365,7 +366,7 @@ async function resolveRegistrationOptions(
       productName: title, displayName: product.name, categoryPath: product.categoryPath,
       tags: product.tags, sourceId: naverNo || undefined,
     },
-    src ? { baseOpts: baseOptionNames(src.options), noticeWeight: singleNoticeWeight(src.notice) } : undefined,
+    src ? src.hint : undefined,
   );
   const ov: Record<string, string> = { ...(product.buyOptionValuesOverride || {}) };
   for (const nm of prev.sourceFilled || []) {

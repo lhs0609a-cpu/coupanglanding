@@ -13,8 +13,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
 import {
-  buildOptionPreview, baseOptionNames, singleNoticeWeight,
-  type OptionPreviewInput, type SourceHint,
+  buildOptionPreview, buildSourceHint,
+  type OptionPreviewInput, type SourceHint, type SourceDetailRow,
 } from '@/lib/megaload/services/option-preview';
 import { planVariants } from '@/lib/megaload/services/source-variants';
 
@@ -40,14 +40,13 @@ export async function POST(req: NextRequest) {
       try {
         const service = await createServiceClient();
         const { data } = await service.from('sh_naver_sourcing_products')
-          .select('product_no, options:detail->options, notice:detail->notice')
+          .select('product_no, options:detail->options, optionRaw:detail->optionRaw, optionsComplete:detail->optionsComplete, notice:detail->notice, detailText:detail->>detailText')
           .in('product_no', sourceIds.slice(0, 500));
-        for (const row of (data || []) as { product_no: string; options: unknown; notice: unknown }[]) {
-          rawOptions.set(String(row.product_no), row.options);
-          hints.set(String(row.product_no), {
-            baseOpts: baseOptionNames(row.options),
-            noticeWeight: singleNoticeWeight(row.notice),
-          });
+        for (const row of (data || []) as ({ product_no: string } & SourceDetailRow)[]) {
+          // 수집기가 못 읽은 옵션(조합형 외)은 optionRaw 에서, 중량은 고시·상세 본문에서 보충한다.
+          const src = buildSourceHint(row);
+          rawOptions.set(String(row.product_no), src.options);
+          hints.set(String(row.product_no), src.hint);
         }
       } catch { /* 원본 조회 실패 — 상품명만으로 진행 */ }
     }

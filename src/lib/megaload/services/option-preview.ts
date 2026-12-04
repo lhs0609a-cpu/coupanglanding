@@ -5,6 +5,7 @@
 //    상품명에 없는 필수옵션은 원본(네이버)에서 보충하되, 답이 **하나로 확정될 때만** 채운다.
 //    출처가 여러 값을 말하거나 서로 다르면 채우지 않고 사람에게 묻는다(needsInput).
 import { extractOptionsEnhanced } from './option-extractor';
+import { resolveSourceOptions, labeledDetailWeight, mergeWeightHints, type SourceOption } from './source-option-raw';
 
 export interface OptionPreviewResult {
   uid: string;
@@ -35,8 +36,10 @@ export interface OptionPreviewResult {
 export interface SourceHint {
   /** 기본가 옵션명들(추가금 0원·품절 아님) */
   baseOpts: string[];
-  /** 상품정보고시에 **단 하나로** 적힌 중량/용량 표기(여러 개면 null) */
+  /** 상품정보고시(없으면 상세 본문의 표기 항목)에 **단 하나로** 적힌 중량/용량 표기(여러 개면 null) */
   noticeWeight: string | null;
+  /** 원본엔 옵션이 있다는데 읽지 못했다 — 상품명 기준 값이 기본가 옵션과 다를 수 있음을 알린다 */
+  unresolved?: boolean;
 }
 
 /**
@@ -67,6 +70,12 @@ function toBase(n: string, u: string): string {
  * 기본가인지 알 수 없다 — 그걸 추측하면 오배송이 된다(실측: 미기재 63건 중 다수가 나열형).
  */
 export function singleNoticeWeight(notice: unknown): string | null {
+  const found = noticeWeights(notice);
+  return found.size === 1 ? [...found.values()][0] : null;
+}
+
+/** 고시에 적힌 중량/용량 표기 전부(정규화값 → 원문 표기). */
+function noticeWeights(notice: unknown): Map<string, string> {
   const texts: string[] = [];
   const walk = (o: unknown) => {
     if (o == null) return;
@@ -79,7 +88,40 @@ export function singleNoticeWeight(notice: unknown): string | null {
     if (!(parseFloat(m[1].replace(',', '.')) > 0)) continue;
     found.set(toBase(m[1], m[2]), `${m[1]}${m[2]}`);
   }
-  return found.size === 1 ? [...found.values()][0] : null;
+  return found;
+}
+
+/** 수집된 원본 상세(detail 의 일부) — 라우트가 DB 에서 읽어 그대로 넘긴다 */
+export interface SourceDetailRow {
+  options?: unknown;
+  optionRaw?: unknown;
+  optionsComplete?: unknown;
+  notice?: unknown;
+  detailText?: unknown;
+}
+
+/**
+ * 원본 상세 → 등록 경로가 쓰는 두 가지: 옵션별 등록용 옵션 목록 + 단일 등록용 단서.
+ * 미리보기(option-preview)와 등록(batch)이 **같은 함수**를 써서 화면≠실제 를 막는다.
+ *   - options: 이름·추가금이 확정된 옵션(수집기의 조합형, 없으면 optionRaw 해석)
+ *   - hint.baseOpts: 기본가 옵션명. 추가금을 모르는 옵션은 전부 넣는다 — 모두 같은 값일 때만 채워진다.
+ *   - hint.noticeWeight: 고시의 단일 중량, 고시에 중량이 없으면 상세 본문 표기 항목의 단일 중량.
+ *     고시가 여러 중량을 나열하면 본문으로 대신하지 않는다(나열형은 어느 게 기본가인지 모른다).
+ */
+export function buildSourceHint(row: SourceDetailRow | null | undefined): { options: SourceOption[]; hint: SourceHint } {
+  const src = resolveSourceOptions(row);
+  const nw = noticeWeights(row?.notice);
+  const noticeWeight = nw.size > 1
+    ? null
+    : mergeWeightHints(nw.size === 1 ? [...nw.values()][0] : null, labeledDetailWeight(row?.detailText));
+  return {
+    options: src.options,
+    hint: {
+      baseOpts: src.options.length > 0 ? baseOptionNames(src.options) : src.hintNames,
+      noticeWeight,
+      unresolved: src.unresolved,
+    },
+  };
 }
 
 /**
@@ -241,6 +283,9 @@ export async function buildOptionPreview(p: OptionPreviewInput, hint?: SourceHin
         if (wName) { needsInput.push(wName); ext.warnings.push(`수량 검산 실패: ${qerr}`); }
         if (sourceFilled) sourceFilled = sourceFilled.filter((n) => n !== wName);
       }
+    }
+    if (hint?.unresolved) {
+      ext.warnings.push('원본 옵션을 읽지 못했습니다 — 상품명 기준 값이라 판매가의 기준 옵션과 다를 수 있습니다. 원본 페이지에서 확인하세요.');
     }
     return {
       uid: p.uid,
