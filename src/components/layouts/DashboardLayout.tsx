@@ -116,7 +116,7 @@ export default function DashboardLayout({
     0: {
       title: paymentLock?.hasCard ? '수수료 결제가 실패했습니다' : '결제 카드가 등록되어 있지 않습니다',
       subtitle: paymentLock?.hasCard
-        ? '등록된 카드로 결제되지 않았습니다 — 결제 수단을 변경해주세요'
+        ? '카드 잔액·한도를 확인한 뒤 등록된 카드로 다시 결제하세요 (카드 변경 불필요)'
         : '밀린 수수료가 있습니다 — 결제 카드를 등록해주세요',
       bannerBg: 'bg-amber-500',
       restrictions: [
@@ -283,7 +283,7 @@ export default function DashboardLayout({
 
               {/* 카드 등록 버튼 */}
               <Link
-                href="/my/settings"
+                href={hasPaymentCards ? '/my/settings#pay-now' : '/my/settings'}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#E31837] px-5 py-3.5 text-base font-bold text-white hover:bg-[#c81530] transition"
               >
                 <CreditCard className="h-5 w-5" />
@@ -291,7 +291,7 @@ export default function DashboardLayout({
               </Link>
 
               {/* Soft warning: 닫기 허용 (페이지 이동 시 재등장) */}
-              {!isHardBlock && isSoftWarning && (
+              {!isHardBlock && (isSoftWarning || isChargeFailed) && (
                 <button
                   onClick={() => setLockModalDismissed(true)}
                   className="w-full py-2 text-xs text-gray-500 hover:text-gray-700"

@@ -31,7 +31,6 @@ export const NON_RETRYABLE_CODES = new Set<string>([
   'NOT_REGISTERED_CARD',
   'NOT_SUPPORTED_CARD_TYPE',
   'REJECT_ACCOUNT_PAYMENT',
-  'REJECT_CARD_PAYMENT',
   'CARD_AUTH_FAILED',
   'RESTRICTED_TRANSFER_ACCOUNT',
 
@@ -56,6 +55,10 @@ export const NON_RETRYABLE_CODES = new Set<string>([
  */
 export const RETRYABLE_CODES = new Set<string>([
   'NOT_ENOUGH_BALANCE',
+  // 토스가 "한도초과 혹은 잔액부족으로 결제에 실패했습니다" 로 내려주는 코드 — 카드 자체 문제가 아니다.
+  //   실측(2026-12-07): 체크카드 셀러가 매달 이 코드로 거절된 뒤 같은 카드로 결제에 성공했다.
+  //   영구 거절로 두면 재시도도 없이 "카드 변경 필요" 로 안내돼 셀러가 카드를 바꿔야 하는 줄 알았다.
+  'REJECT_CARD_PAYMENT',
   'EXCEED_MAX_DAILY_PAYMENT_AMOUNT',
   'EXCEED_MAX_ONE_DAY_AMOUNT',
   'EXCEED_MAX_AUTH_COUNT',

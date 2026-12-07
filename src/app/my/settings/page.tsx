@@ -11,6 +11,7 @@ import FeatureTutorial from '@/components/tutorial/FeatureTutorial';
 import { Settings, Eye, EyeOff, Save, CheckCircle, Plug, AlertTriangle, Shield, ChevronDown, ChevronUp, HelpCircle, ExternalLink, Building2, RefreshCw, CreditCard, Lock } from 'lucide-react';
 import CardRegistration from '@/components/payments/CardRegistration';
 import RegisteredCards from '@/components/payments/RegisteredCards';
+import UnpaidFeePayments from '@/components/payments/UnpaidFeePayments';
 import AutoPaymentSettings from '@/components/payments/AutoPaymentSettings';
 import type { BillingCard } from '@/lib/supabase/types';
 
@@ -417,6 +418,9 @@ export default function MySettingsPage() {
         <Settings className="w-6 h-6 text-[#E31837]" />
         <h1 className="text-2xl font-bold text-gray-900">계정 설정</h1>
       </div>
+
+      {/* 미납 수수료 — 등록된 카드로 바로 결제 (결제 실패 경고창의 "지금 결제하기" 도착점) */}
+      <UnpaidFeePayments />
 
       <Card>
         <h2 className="text-lg font-bold text-gray-900 mb-1">쿠팡 셀러 계정 정보</h2>
