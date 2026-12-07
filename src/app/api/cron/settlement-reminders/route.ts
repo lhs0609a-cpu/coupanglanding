@@ -20,6 +20,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  // 매출 정산은 자동(monthly-report-auto-create → auto-billing)이라 "보고서 제출하세요" 독촉은 보내지 않는다.
+  // 정산 게이트와 함께 폐지 (2026-12-07). 재개하려면 SETTLEMENT_REMINDERS_ENABLED=true.
+  if (process.env.SETTLEMENT_REMINDERS_ENABLED !== 'true') {
+    return NextResponse.json({ success: true, sent: 0, message: '매출 정산 자동화로 제출 독촉 알림 비활성' });
+  }
+
   try {
     const yearMonth = getReportTargetMonth();
     const dday = getSettlementDDay(yearMonth);

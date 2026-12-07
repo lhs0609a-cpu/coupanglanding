@@ -144,8 +144,27 @@ export interface SettlementGateInfo {
   deadlineFormatted: string;
 }
 
-/** 정산 게이트 레벨 산출 */
+/**
+ * 정산 게이트 레벨 산출 — 폐지됨 (2026-12-07). 항상 'none'.
+ *
+ * 매출 정산은 자동이다: cron/monthly-report-auto-create 가 쿠팡 API 정산 확정 매출로
+ * 보고서를 만들고 cron/auto-billing 이 청구한다. 그런데 이 게이트는 PT생이 전월 보고서를
+ * 손으로 제출하지 않으면 메가로드 메뉴를 잠가서, 자동 정산 대상인 회원까지 막고 있었다.
+ * 미납 제재는 결제 락(payment_lock_level)이 따로 담당하므로 여기서는 잠그지 않는다.
+ * 시그니처는 호출부 호환을 위해 유지한다.
+ */
 export function getSettlementGateLevel(
+  _createdAt: string,
+  _reportPaymentStatus: PaymentStatus | null,
+): SettlementGateInfo {
+  const targetMonth = getReportTargetMonth();
+  const dday = getSettlementDDay(targetMonth);
+  const deadlineFormatted = formatDeadline(targetMonth);
+  return { level: 'none', dday, targetMonth, deadlineFormatted };
+}
+
+/** (폐지 전 로직 — 참고용, 호출하지 않음) */
+export function legacySettlementGateLevel(
   createdAt: string,
   reportPaymentStatus: PaymentStatus | null,
 ): SettlementGateInfo {

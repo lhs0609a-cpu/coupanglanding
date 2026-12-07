@@ -68,7 +68,8 @@ export default async function MyLayout({ children }: { children: React.ReactNode
       targetMonth,
     );
 
-    settlementBadge = { dday, reportStatus, eligible };
+    // 매출 정산 자동화로 "제출 D-day" 배지는 띄우지 않는다 (2026-12-07)
+    void reportStatus; void eligible;
 
     // 수수료 납부 뱃지 데이터
     const reportRow = reportData as Record<string, unknown> | null;

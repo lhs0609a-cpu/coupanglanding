@@ -147,8 +147,8 @@ export default function MyDashboardPage() {
       {/* 쿠팡 연동 현황 위젯 (API 연동 완료 시 — vendor_id 기반 판정) */}
       {ptUser && (ptUser.coupang_api_connected || !!ptUser.coupang_vendor_id) && <CoupangOverviewWidget />}
 
-      {/* 정산 D-Day 배너 (항상 표시) */}
-      {ptUser && (
+      {/* 정산 D-Day 배너 — 매출 정산 자동화로 비표시 (2026-12-07) */}
+      {false && ptUser && (
         <SettlementDDayBanner
           variant="compact"
           yearMonth={targetMonth}

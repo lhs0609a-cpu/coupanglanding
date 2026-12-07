@@ -147,8 +147,10 @@ export async function GET(request: NextRequest) {
       const settlementNet = snapshot ? Number(snapshot.total_sales) || 0 : 0;
 
       if (!snapshot || settlementNet <= 0) {
-        // 매출 데이터 없음 — 사용자 직접 보고 안내 알림
         skippedNoRevenue++;
+        // 쿠팡 API 로 그 달을 동기화했는데 매출 0 → 청구할 것도, 할 일도 없다. 알림 안 보냄.
+        if (snapshot) continue;
+        // 스냅샷 자체가 없음(API 미연동 등) — 사용자 직접 보고 안내 알림
         await createNotification(serviceClient, {
           userId: ptUser.profile_id,
           type: 'fee_payment',
