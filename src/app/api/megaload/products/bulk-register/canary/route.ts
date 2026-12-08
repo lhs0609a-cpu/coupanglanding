@@ -9,6 +9,8 @@ import type { CanaryResult } from '@/lib/megaload/types';
 import type { DeliveryInfo, ReturnInfo, AttributeMeta } from '@/lib/megaload/services/coupang-product-builder';
 import type { NoticeCategoryMeta } from '@/lib/megaload/services/notice-field-filler';
 import type { PreventionConfig } from '@/lib/megaload/services/item-winner-prevention';
+import type { OptionVariant } from '@/lib/megaload/services/coupang-product-builder';
+import { resolveRegistrationOptions } from '@/lib/megaload/services/registration-options';
 
 interface CanaryRequestBody {
   product: {
@@ -17,6 +19,9 @@ interface CanaryRequestBody {
     folderPath: string;
     name: string;
     sourceName?: string;
+    /** 원본(네이버) URL — 등록 경로와 같이 원본 옵션·고시에서 구매옵션을 확정하는 데 쓴다. */
+    sourceUrl?: string;
+    categoryPath?: string;
     brand: string;
     sellingPrice: number;
     sourcePrice: number;
@@ -36,6 +41,9 @@ interface CanaryRequestBody {
     displayProductNameOverride?: string;
     noticeValuesOverride?: Record<string, string>;
     attributeValuesOverride?: Record<string, string>;
+    /** 검수 화면에서 확정한 구매옵션 값(예: { "농산물 중량": "5kg" }) — 실제 등록과 동일하게 보낸다. */
+    buyOptionValuesOverride?: Record<string, string>;
+    optionVariants?: OptionVariant[];
     descriptionOverride?: string;
     storyParagraphsOverride?: string[];
     reviewTextsOverride?: string[];
@@ -102,6 +110,17 @@ export async function POST(req: NextRequest) {
         throw new Error('대표이미지가 없습니다. 이미지 사전업로드가 필요합니다.');
       }
 
+      // 실제 등록(batch)과 같은 구매옵션 확정 — 검수 입력값 + 원본 옵션·고시·상세 본문.
+      // 이걸 건너뛰면 상품명에 중량이 없는 상품은 카나리만 "필수 구매옵션 값을 찾지 못했습니다"로 실패한다.
+      const optionProduct = {
+        uid: product.uid, productCode: product.productCode, name: product.name, sourceName: product.sourceName,
+        sourceUrl: product.sourceUrl, categoryCode: product.categoryCode, categoryPath: product.categoryPath,
+        tags: product.tags || [], sellingPrice: product.sellingPrice, sourcePrice: product.sourcePrice,
+        optionVariants: product.optionVariants, buyOptionValuesOverride: product.buyOptionValuesOverride,
+      };
+      const optionGate = await resolveRegistrationOptions(serviceClient, optionProduct);
+      if (optionGate.error) throw new Error(optionGate.error);
+
       const buildProduct: BuildPayloadProduct = {
         uid: product.uid,
         productCode: product.productCode,
@@ -112,6 +131,7 @@ export async function POST(req: NextRequest) {
         sellingPrice: product.sellingPrice,
         sourcePrice: product.sourcePrice,
         categoryCode: product.categoryCode,
+        categoryPath: product.categoryPath,
         tags: product.tags,
         description: product.description,
         mainImages: product.mainImages,
@@ -126,6 +146,8 @@ export async function POST(req: NextRequest) {
         displayProductNameOverride: product.displayProductNameOverride,
         noticeValuesOverride: product.noticeValuesOverride,
         attributeValuesOverride: product.attributeValuesOverride,
+        buyOptionValuesOverride: optionProduct.buyOptionValuesOverride,
+        optionVariants: optionProduct.optionVariants,
         descriptionOverride: product.descriptionOverride,
         storyParagraphsOverride: product.storyParagraphsOverride,
         reviewTextsOverride: product.reviewTextsOverride,

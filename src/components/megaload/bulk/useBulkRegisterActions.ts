@@ -3051,6 +3051,8 @@ export function useBulkRegisterActions() {
             folderPath: product.folderPath,
             name: product.editedName,
             sourceName: product.name,
+            sourceUrl: product.sourceUrl,
+            categoryPath: product.editedCategoryName,
             brand: product.editedBrand,
             sellingPrice: product.editedSellingPrice,
             sourcePrice: product.sourcePrice,
@@ -3071,6 +3073,13 @@ export function useBulkRegisterActions() {
               : undefined,
             noticeValuesOverride: product.editedNoticeValues,
             attributeValuesOverride: product.editedAttributeValues,
+            // 실제 등록·프리플라이트와 같은 구매옵션 값(검수 입력 + 농산물 중량) — 빠지면 카나리만 중량 미확정으로 실패.
+            buyOptionValuesOverride: (() => {
+              const w = resolveAgriWeight(product.editedDisplayProductName, product.name, product.editedAgriWeight);
+              const merged: Record<string, string> = { ...(product.editedBuyOptionValues || {}) };
+              if (w) merged['농산물 중량'] = w;
+              return Object.keys(merged).length > 0 ? merged : undefined;
+            })(),
             descriptionOverride: product.editedDescription,
             storyParagraphsOverride: product.editedStoryParagraphs,
             reviewTextsOverride: product.editedReviewTexts,
