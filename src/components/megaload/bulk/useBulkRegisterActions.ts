@@ -351,7 +351,9 @@ export function useBulkRegisterActions() {
   // 쿠팡 셀러 계정 차단 감지 — 첫 발견 시 남은 배치 중단 + 사용자 안내.
   // null = 미감지, string = 차단 사유 메시지 (배너에 노출)
   const [accountBlocked, setAccountBlocked] = useState<string | null>(null);
-  const [batchProgress, setBatchProgress] = useState({ current: 0, total: 0 });
+  // phase: 배치가 서버로 가기 전 단계(이미지 업로드 등)를 사용자에게 보여주는 문구.
+  //  이게 없으면 첫 묶음 이미지 업로드 동안 "배치 0/N" 만 보여 멈춘 것처럼 보인다.
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; phase?: string }>({ current: 0, total: 0 });
   const [startTime, setStartTime] = useState<number | null>(null);
 
   // ---- Prevention config ----
@@ -3766,6 +3768,7 @@ export function useBulkRegisterActions() {
       const CHUNK_PARALLEL = 2;
       let blockedReason: string | null = null;
       let completedBatches = 0;
+      let preparedCount = 0;
 
       for (let cstart = 0; cstart < batches.length; cstart += CHUNK_PARALLEL) {
         if (blockedReason) break;
@@ -3956,8 +3959,11 @@ export function useBulkRegisterActions() {
           }
           // hasLocalPaths만 있으면: preUploadedUrls 미설정 → batch API가 서버에서 업로드
           batchProducts.push(product);
+          preparedCount++;
+          setBatchProgress((prev) => ({ ...prev, phase: `이미지 준비 ${preparedCount}/${selectedProducts.length}개 상품` }));
         }
 
+        setBatchProgress((prev) => ({ ...prev, phase: '쿠팡 등록 요청 중' }));
         try {
           // Vercel 함수 maxDuration 90s + 응답 직렬화 여유 = 클라 timeout 100s.
           //   (5/5 spike 후 메모리 비용 절감 위해 300→90s 단축. 함수가 죽거나
@@ -4034,7 +4040,7 @@ export function useBulkRegisterActions() {
           totalError += batch.length;
           const isTimeout = err instanceof DOMException && err.name === 'TimeoutError';
           const msg = isTimeout
-            ? '서버 응답 지연 (5분 20초 초과) — Vercel 함수 timeout 또는 connection 끊김. 다음 배치로 진행.'
+            ? '서버 응답 지연 (100초 초과) — 서버 시간 초과 또는 연결 끊김. 다음 배치로 진행.'
             : err instanceof Error ? err.message : '네트워크 오류';
           setProducts((prev) => prev.map((p) => batchUids.has(p.uid) ? { ...p, status: 'error', errorMessage: msg } : p));
         }

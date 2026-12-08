@@ -36,7 +36,7 @@ export interface ScannedImageFile {
 /** 대표이미지는 원본의 가로와 세로가 각각 500px 이상이어야 한다. */
 export async function isEligibleMainImage(image: ScannedImageFile): Promise<boolean> {
   try {
-    const bitmap = await createImageBitmap(await image.handle.getFile());
+    const bitmap = await withTimeout(createImageBitmap(await withTimeout(image.handle.getFile(), 15_000, 'getFile')), 15_000, 'createImageBitmap');
     const eligible = bitmap.width >= 500 && bitmap.height >= 500;
     bitmap.close();
     return eligible;
@@ -627,7 +627,7 @@ export async function compressImage(file: File | Blob, sellerBrand?: string): Pr
   const pool = getWorkerPool();
   if (pool) {
     try {
-      return await pool.compress(file, sellerBrand, forceReencode);
+      return await withTimeout(pool.compress(file, sellerBrand, forceReencode), 30_000, '이미지 압축(worker)');
     } catch (e) {
       console.warn('[compressImage] worker 실패, 메인스레드 폴백', e);
       // fallthrough → 메인스레드 처리
@@ -797,7 +797,7 @@ async function getCachedUserId(): Promise<string | null> {
   const supabase = getSupabaseClient();
   if (!supabase) { _cachedUserId = null; _cachedUserIdAt = now; return null; }
   try {
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { user } } = await withTimeout(supabase.auth.getUser(), 10_000, 'getUser');
     _cachedUserId = user?.id ?? null;
   } catch {
     _cachedUserId = null;
@@ -820,11 +820,11 @@ async function ensureFreshSession(): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) return;
   try {
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session } } = await withTimeout(supabase.auth.getSession(), 10_000, 'getSession');
     if (!session) return;
     const expiresAt = session.expires_at ? session.expires_at * 1000 : 0;
     if (expiresAt > 0 && (expiresAt - now) < 60_000) {
-      const { data: refreshed } = await supabase.auth.refreshSession();
+      const { data: refreshed } = await withTimeout(supabase.auth.refreshSession(), 10_000, 'refreshSession');
       if (refreshed?.user) {
         _cachedUserId = refreshed.user.id;
         _cachedUserIdAt = now;
@@ -836,6 +836,22 @@ async function ensureFreshSession(): Promise<void> {
 }
 
 const SLEEP = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * 응답이 영영 오지 않는 호출 하나가 대량등록 전체를 멈추지 않도록 상한을 둔다.
+ *  등록 루프는 첫 묶음의 이미지를 다 올린 뒤에야 서버로 배치를 보내므로, 업로드 한 건이 매달리면
+ *  "배치 0/N · 성공 0 / 실패 0" 에서 끝없이 멈춘다(2026-12-04 실제 발생 — 잡 3개가 처리 0건으로 남음).
+ *  시간 초과는 일반 실패로 던져 기존 재시도·폴백 경로를 그대로 탄다.
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout: ${label} ${Math.round(ms / 1000)}초 초과`)), ms);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
 
 // 서버 폴백(Vercel `upload-image` 라우트) 전용 동시성 제한 — 직접 업로드(DIRECT_CONCURRENCY=32)와 별개.
 //  직접 업로드는 Supabase 로 직접 가서 서버 메모리와 무관하지만, 폴백은 Vercel 함수에서 jimp 디코딩을 한다.
@@ -977,9 +993,13 @@ export async function uploadSingleImage(
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const storagePath = generateStoragePath(name, userId);
-        const { data, error } = await supabase.storage
-          .from('product-images')
-          .upload(storagePath, blob, { contentType, cacheControl: '31536000', upsert: false });
+        const { data, error } = await withTimeout(
+          supabase.storage
+            .from('product-images')
+            .upload(storagePath, blob, { contentType, cacheControl: '31536000', upsert: false }),
+          60_000,
+          'Storage 업로드',
+        );
 
         if (!error && data) {
           const { data: pub } = supabase.storage.from('product-images').getPublicUrl(storagePath);
@@ -1034,6 +1054,7 @@ export async function uploadSingleImage(
         const res = await fetch('/api/megaload/products/bulk-register/upload-image', {
           method: 'POST',
           body: formData,
+          signal: AbortSignal.timeout(60_000),
         });
         if (res.ok) {
           const data = await res.json();
@@ -1110,7 +1131,7 @@ export async function uploadScannedImages(
       const idx = nextIndex++;
       try {
         // 압축(클라 CPU)은 한도 밖에서 — 업로드 슬롯을 점유하지 않고 미리 파이프라인.
-        const file = await images[idx].handle.getFile();
+        const file = await withTimeout(images[idx].handle.getFile(), 15_000, 'getFile');
         const compressed = await compressImage(file, sellerBrand);
         // 실제 네트워크 업로드만 적응형 한도로 게이트.
         await limiter.acquire();

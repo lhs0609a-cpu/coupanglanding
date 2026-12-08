@@ -16,7 +16,7 @@ interface BulkStep3ProgressProps {
   products: EditableProduct[];
   registering: boolean;
   isPaused: boolean;
-  batchProgress: { current: number; total: number };
+  batchProgress: { current: number; total: number; phase?: string };
   startTime: number | null;
   imagePreuploadCacheSize: number;
   /** 쿠팡 셀러 계정 차단 감지 시 사유 메시지 (null=미감지) */
@@ -262,8 +262,11 @@ export default function BulkStep3Progress({
               <>
                 등록 진행 중 — 배치 {batchProgress.current}/{batchProgress.total}
                 <span className="text-sm font-normal text-gray-400 ml-2">
-                  ({imagePreuploadCacheSize > 0 ? '이미지 사전업로드 적용' : '일반 모드'}, 배치 크기 30)
+                  ({imagePreuploadCacheSize > 0 ? '이미지 사전업로드 적용' : '일반 모드'}, 배치 크기 10)
                 </span>
+                {batchProgress.phase && (
+                  <span className="block text-sm font-normal text-blue-600 mt-1">{batchProgress.phase}</span>
+                )}
               </>
             ) : '등록 완료'}
           </h2>

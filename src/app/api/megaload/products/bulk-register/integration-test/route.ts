@@ -22,7 +22,7 @@ interface TestResult {
  * 1. API 인증
  * 2. 출고지 조회
  * 3. 반품지 조회
- * 4. 카테고리 검색
+ * 4. 카테고리 추천
  * 5. 고시정보 API
  * 6. 속성 API
  */
@@ -99,30 +99,33 @@ export async function POST() {
       });
     }
 
-    // Test 4: 카테고리 검색
+    // Test 4: 카테고리 추천
+    //  ⚠️ 쿠팡 오픈API 에는 키워드 카테고리 검색(/vendor/categories/search)이 없다 — 예전 테스트가 그걸 불러
+    //  항상 404 가 나고 5·6번까지 "건너뜀"으로 떨어졌다. 실제 등록이 쓰는 카테고리 추천(Predict) API로 확인한다.
     let testCategoryId: string | null = null;
     const t4Start = Date.now();
+    const TEST_PRODUCT_NAME = '국내산 사과 5kg 가정용';
     try {
-      const catResult = await coupangAdapter.searchCategory('식품');
-      const count = catResult.items?.length ?? 0;
-      if (count > 0) {
-        testCategoryId = catResult.items[0].id;
+      const predicted = await coupangAdapter.autoCategorize(TEST_PRODUCT_NAME);
+      if (predicted?.predictedCategoryId) {
+        testCategoryId = predicted.predictedCategoryId;
         results.push({
-          id: 'category', label: '카테고리 검색', success: true,
-          message: `"식품" ${count}건`, detail: { count, firstId: testCategoryId },
+          id: 'category', label: '카테고리 추천', success: true,
+          message: `"${TEST_PRODUCT_NAME}" → ${predicted.predictedCategoryName || testCategoryId}`,
+          detail: { categoryId: testCategoryId },
           durationMs: Date.now() - t4Start,
         });
       } else {
         results.push({
-          id: 'category', label: '카테고리 검색', success: false,
-          message: '카테고리 검색 결과가 없습니다.',
+          id: 'category', label: '카테고리 추천', success: false,
+          message: '카테고리 추천 응답이 없습니다. (쿠팡 Predict API 실패 — 잠시 후 다시 시도해주세요)',
           durationMs: Date.now() - t4Start,
         });
       }
     } catch (err) {
       results.push({
-        id: 'category', label: '카테고리 검색', success: false,
-        message: err instanceof Error ? err.message : '카테고리 검색 실패',
+        id: 'category', label: '카테고리 추천', success: false,
+        message: err instanceof Error ? err.message : '카테고리 추천 실패',
         durationMs: Date.now() - t4Start,
       });
     }
@@ -132,7 +135,7 @@ export async function POST() {
     if (!testCategoryId) {
       results.push({
         id: 'notice', label: '고시정보 API', success: false,
-        message: '카테고리 검색 실패로 테스트를 건너뜁니다.',
+        message: '카테고리 추천 실패로 테스트를 건너뜁니다.',
         durationMs: 0,
       });
     } else {
@@ -159,7 +162,7 @@ export async function POST() {
     if (!testCategoryId) {
       results.push({
         id: 'attribute', label: '속성 API', success: false,
-        message: '카테고리 검색 실패로 테스트를 건너뜁니다.',
+        message: '카테고리 추천 실패로 테스트를 건너뜁니다.',
         durationMs: 0,
       });
     } else {
