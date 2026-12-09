@@ -12,7 +12,7 @@
 //   확정된 옵션이 2개 미만이면 옵션별 등록을 하지 않는다(null) — 단일 등록 경로가 맡는다.
 // ============================================================
 
-import { extractOptionsEnhanced } from './option-extractor';
+import { extractOptionsEnhanced, normalizeNameForExtraction } from './option-extractor';
 import { placeholderOptionNames, isCountLikeOption, COUNT_RE, relatedToTitle, validateQuantity } from './option-preview';
 export { relatedToTitle };
 import type { OptionVariant } from './coupang-product-builder';
@@ -67,7 +67,8 @@ export async function planVariants(input: {
     });
     const need = placeholderOptionNames(ext.warnings);
     if (need.length > 0) { dropped.push({ optionName: name, reason: need.join('·') + ' 확정 불가' }); continue; }
-    const counts = [...name.matchAll(COUNT_RE)].map((m) => parseInt(m[1], 10)).filter((n) => n > 1);
+    // 추출기와 같은 정규화를 거친 이름으로 센다("5kg 36개 내외"의 36은 내용물 설명)
+    const counts = [...normalizeNameForExtraction(name, ext.buyOptions).matchAll(COUNT_RE)].map((m) => parseInt(m[1], 10)).filter((n) => n > 1);
     const countOpt = ext.buyOptions.find((b) => isCountLikeOption(b.name));
     if (counts.length > 0 && countOpt && !counts.includes(parseInt(String(countOpt.value), 10))) {
       dropped.push({ optionName: name, reason: '개수 불일치(옵션명 ' + counts.join('/') + ' ≠ 추출 ' + countOpt.value + ')' });

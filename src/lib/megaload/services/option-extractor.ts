@@ -603,6 +603,35 @@ function sanitizeBuyOptionValue(value: string, unit?: string): string | null {
  * 카테고리의 buyOptions 정의를 읽고, 각 옵션에 맞는 값을
  * 상품명에서 패턴 매칭으로 추출한다.
  */
+/**
+ * 추출 전 상품명 정규화(옵션 추출 공용).
+ *  ① 중량 별칭: "3키로", "5킬로", "퇴촌토마토 5k" → kg — 이걸 못 읽어 농산물 중량이 "상세페이지 참조"로 빠졌다.
+ *  ② 총중량형(농산물·수산물 중량) 카테고리에서 **내용물 설명** 개수는 판매 수량이 아니다 — 지운다.
+ *     "골드키위 3kg(19-20개)", "2.8kg(20입)", "딸기 30개입 내외 800g", "사과 5kg 13과", "새우 500g 8미", "파파야 4호"
+ *     를 수량 20/20/30/13/4 로 읽어 "3kg × 20개" 처럼 원문과 안 맞는 값이 되고, 검산에서 옵션이 통째로 빠졌다(2026-12-09 전수 점검).
+ *     범위("13~15팩")는 어떤 단위든 판매 수량이 아니다. 괄호 안 포장 단위(팩·박스·상자·봉·세트)는 묶음일 수 있어 남긴다.
+ */
+export function normalizeNameForExtraction(name: string, buyOpts: { name: string; unit?: string }[]): string {
+  let s = String(name || '');
+  const hasWeightOpt = buyOpts.some((o) => normalizeOptionName(o.name).includes('중량'));
+  if (!hasWeightOpt) return s;
+  s = s.replace(/(\d+(?:\.\d+)?)\s*(?:키로그램|킬로그램|키로|킬로|kilo)/gi, '$1kg')
+       .replace(/(\d+(?:\.\d+)?)\s*[kK](?![a-zA-Z가-힣])/g, '$1kg');
+  const totalWeight = buyOpts.some((o) => { const n = normalizeOptionName(o.name); return (n.includes('농산물') || n.includes('수산물')) && n.includes('중량'); });
+  if (!totalWeight) return s;
+  const PIECE = '(?:개입|개|입|과|미|마리|송이|통|구|수|알)';
+  s = s
+    // 범위 개수: "19-20개", "4~5입", "13~15팩", "(10-13과)" — 어떤 단위든 판매 수량이 아니다
+    .replace(new RegExp('약?\\s*\\d+\\s*[-~～]\\s*\\d+\\s*(?:' + PIECE.slice(3, -1) + '|팩|봉|봉지)(?:\\s*(?:내외|이내|정도|전후|안팎|내))?', 'g'), ' ')
+    // "30개입 내외", "25개내", "20과 이내"
+    .replace(new RegExp('\\d+\\s*' + PIECE + '\\s*(?:내외|이내|정도|전후|안팎|내)(?![가-힣])', 'g'), ' ')
+    // 괄호 안 낱개 수: "(20입)", "(16개입)", "(2통)", "(약 12과)"
+    .replace(new RegExp('[\\(\\[]\\s*약?\\s*\\d+\\s*' + PIECE + '\\s*(?:내외)?\\s*[\\)\\]]', 'g'), ' ')
+    // 과일 개수·생선 미수·크기 호수: "13과", "8미", "4호" — 단독으로도 판매 수량이 아니다
+    .replace(/(?<![xX×*]\s*)\d+\s*(?:과|미|호)(?![가-힣a-zA-Z])/g, ' ');
+  return s.replace(/\s{2,}/g, ' ').trim();
+}
+
 export async function extractOptions(productName: string, categoryCode: string): Promise<ExtractedOptions> {
   const details = await getCategoryDetails(categoryCode);
   if (!details) {
@@ -616,11 +645,12 @@ export async function extractOptions(productName: string, categoryCode: string):
 /**
  * CategoryDetails를 직접 전달받아 추출 (getCategoryDetails를 이미 호출한 경우)
  */
-export function extractOptionsFromDetails(productName: string, details: CategoryDetails): ExtractedOptions {
+export function extractOptionsFromDetails(rawProductName: string, details: CategoryDetails): ExtractedOptions {
   const buyOpts = details.buyOptions;
   if (!buyOpts || buyOpts.length === 0) {
     return { buyOptions: [], confidence: 1, warnings: [] };
   }
+  const productName = normalizeNameForExtraction(rawProductName, buyOpts);
 
   const composite = extractComposite(productName);
   const result: { name: string; value: string; unit?: string }[] = [];
@@ -1433,11 +1463,11 @@ ${optionList}
  * Layer 4: AI 추론 (잔여 미충족 옵션)
  * Layer 5: 스마트 fallback (기존 getRequiredFallback 개선)
  */
-export async function extractOptionsEnhanced(context: ProductContext): Promise<ExtractedOptions> {
-  const details = await getCategoryDetails(context.categoryCode);
+export async function extractOptionsEnhanced(rawContext: ProductContext): Promise<ExtractedOptions> {
+  const details = await getCategoryDetails(rawContext.categoryCode);
   if (!details) {
-    console.warn(`[option-extractor] Category ${context.categoryCode} not found in details DB`);
-    return { buyOptions: [], confidence: 0, warnings: [`카테고리 ${context.categoryCode}를 찾을 수 없습니다.`] };
+    console.warn(`[option-extractor] Category ${rawContext.categoryCode} not found in details DB`);
+    return { buyOptions: [], confidence: 0, warnings: [`카테고리 ${rawContext.categoryCode}를 찾을 수 없습니다.`] };
   }
 
 
@@ -1445,6 +1475,7 @@ export async function extractOptionsEnhanced(context: ProductContext): Promise<E
   if (!buyOpts || buyOpts.length === 0) {
     return { buyOptions: [], confidence: 1, warnings: [] };
   }
+  const context: ProductContext = { ...rawContext, productName: normalizeNameForExtraction(rawContext.productName, buyOpts) };
 
   // ── Layer 1: 정규식 추출 (기존 로직) ──
   const composite = extractComposite(context.productName);
