@@ -173,7 +173,7 @@ export interface OptionPreviewInput {
 }
 
 /** 개수 표기(2 이상이면 검산 대상). 단위 앞 숫자만 본다 — g/kg 같은 중량 숫자는 제외된다. */
-export const COUNT_RE = /(\d+)\s*(?:마리|봉지|봉|팩|개입|개|입|구|포|병|캔|장|매|통|박스|box|세트|set|ea|EA|p|P)(?![a-zA-Z가-힣])/g;
+export const COUNT_RE = /(\d+)\s*(?:마리|봉지|봉|팩|개입|개|입|구|포|병|캔|장|매|통|상자|박스|box|세트|set|ea|EA|p|P)(?![a-zA-Z가-힣])/g;
 
 type Extracted = Awaited<ReturnType<typeof extractOptionsEnhanced>>;
 const optValue = (x: Extracted, nm: string): string | null => {
@@ -336,7 +336,7 @@ export function validateQuantity(text: string, buyOptions: { name: string; value
   for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|mg|g|ml|l)\s*\)?\s*[x×*]\s*(\d+)/g)) {
     const a = qNorm(m[1], m[2]); if (a != null) pairs.push([a, parseInt(m[3], 10)]);
   }
-  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|mg|g|ml|l)\s*[,/]?\s*(\d+)\s*(개|봉|팩|병|입|박스|포|캔)/g)) {
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|mg|g|ml|l)\s*[,/]?\s*(\d+)\s*(개|봉|팩|병|입|상자|박스|포|캔)/g)) {
     const a = qNorm(m[1], m[2]); if (a != null) pairs.push([a, parseInt(m[3], 10)]);
   }
   if (!singles.includes(w)) return `개당 중량 ${w}이(가) 원문에 없음`;
@@ -349,8 +349,12 @@ export function validateQuantity(text: string, buyOptions: { name: string; value
 
 /** 옵션명의 단어(한글·영문 2자 이상, 숫자·단위 제외) */
 function words(s: string): string[] {
-  return (String(s).toLowerCase().replace(/\d+(?:\.\d+)?\s*(kg|g|ml|l|개|봉|팩|입|박스|box|세트|x)?/gi, ' ').match(/[가-힣a-z]{2,}/g) || [])
-    .filter((w) => !/^(국산|국내산|수입|중국산|햇|년산|프리미엄|특|상|용기|봉투|지퍼백|파우치|할인|무료배송|선택|옵션|구성|추가|증정)$/.test(w));
+  return (String(s).toLowerCase().replace(/\d+(?:\.\d+)?\s*(kg|g|ml|l|개|봉|팩|입|상자|박스|box|세트|x)?/gi, ' ').match(/[가-힣a-z]{2,}/g) || [])
+    .filter((w) => !/^(국산|국내산|수입|중국산|햇|년산|프리미엄|특|상|용기|봉투|지퍼백|파우치|할인|무료배송|선택|옵션|구성|추가|증정)$/.test(w))
+    // 용도·등급·크기 표현("데코용", "가정용", "과수랜덤", "못난이", "대과")은 상품을 말하지 않는다 — 끼워팔기 판정에서 뺀다.
+    //   이걸 단어로 치면 "데코용 300g 1상자(15-36)과수랜덤" 이 상품명(…딸기)과 무관한 옵션으로 빠졌다(2026-12-09 딸기 실측).
+    .filter((w) => !/^[가-힣]{1,3}용$/.test(w) && !/랜덤$/.test(w)
+      && !/^(못난이|흠과|파지|정품|특품|상품|중품|대과|중과|소과|특대|특대과|왕특|로얄|가정|선물|실속|알뜰|한정|당일|산지|직송|수확)$/.test(w));
 }
 /**
  * 옵션이 이 상품의 것인가 — 옵션명 단어 중 하나라도 상품명에 들어 있으면 관련.

@@ -62,7 +62,8 @@ export function resolveAgriWeight(
   sourceName: string | undefined,
   picked: string | undefined,
 ): string | undefined {
-  if (picked && picked !== REFER_DETAIL) return picked;
+  // "300g1kg" 처럼 중량이 둘 이상 섞인 값은 확정값이 아니다(옵션 여러 개를 한 칸에 합친 것) — 다시 묻는다
+  if (picked && picked !== REFER_DETAIL) return detectAllWeights(picked).length > 1 ? undefined : picked;
   if (picked === REFER_DETAIL) return undefined;
   const fromDisplay = detectAllWeights(displayName || '');
   const cands = fromDisplay.length ? fromDisplay : detectAllWeights(sourceName || '');

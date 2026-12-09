@@ -264,6 +264,19 @@ function Step1Field({ label, value }: { label: string; value?: string }) {
    상품명에서 추출된 중량을 "항상" 편집 가능하게 노출(옵션/아이템 섹션).
    기존엔 농산물이거나 중량 후보 2개+일 때만 떠서, 100g 같은 단일 중량 일반상품은
    수정 컨트롤이 아예 없었음 → 사용자가 옵션 수정 불가. draft 로컬상태로 편집 중 깜빡임 방지. */
+/** 원본 옵션 한 줄 — "옵션명 (+8,900원)" / "(품절)". 추가금·재고 숫자를 이름 앞에 늘어놓지 않는다(예전엔 "0 · 993 · 데코용…"). */
+function originalOptionText(option: unknown): string {
+  if (typeof option === 'string') return option;
+  if (!option || typeof option !== 'object') return '';
+  const o = option as Record<string, unknown>;
+  const name = typeof o.optionName === 'string' ? o.optionName.trim()
+    : Object.values(o).filter((v): v is string => typeof v === 'string').join(' ');
+  if (!name) return '';
+  const price = typeof o.price === 'number' ? o.price : Number(o.price);
+  const add = Number.isFinite(price) && price !== 0 ? ` (${price > 0 ? '+' : ''}${price.toLocaleString()}원)` : '';
+  return `${name}${add}${o.soldOut === true ? ' (품절)' : ''}`;
+}
+
 function WeightOptionField({
   product,
   onUpdate,
@@ -1005,6 +1018,16 @@ export default function CoupangFieldsSection({
 
 
   const requiredMissingTotal = buyMissing + (agriPending ? 1 : 0) + missingRequiredAttrs.length + missingRequiredNotices.length;
+  // 원본 네이버 페이지를 왼쪽 절반 창으로 띄운다 (같은 이름의 창을 재사용해 상품을 넘겨도 탭이 쌓이지 않는다)
+  const openOriginalSide = useCallback(() => {
+    const url = product.sourceUrl || `https://search.shopping.naver.com/catalog/${product.productCode}`;
+    const w = Math.round(window.screen.availWidth / 2);
+    window.open(url, 'naver-original', `left=0,top=0,width=${w},height=${window.screen.availHeight}`);
+  }, [product.sourceUrl, product.productCode]);
+  // 상품을 바꿀 때마다 원본 창을 현재 상품 페이지로 맞춘다 — 옆에 띄워 두고 보며 작성
+  useEffect(() => {
+    openOriginalSide();
+  }, [product.uid, openOriginalSide]);
 
   // Section refs for scroll-to
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -1106,10 +1129,7 @@ export default function CoupangFieldsSection({
         missingNotices={missingRequiredNotices.length}
         missingBuyOpts={buyMissing + (agriPending ? 1 : 0)}
         onOpenDetailTab={onOpenDetailTab}
-        originalOptions={(product.catalogSource?.options ?? []).map((option) => typeof option === 'string' ? option
-          : option && typeof option === 'object'
-            ? Object.values(option).filter((v) => typeof v === 'string' || typeof v === 'number').join(' · ')
-            : '').filter(Boolean)}
+        originalOptions={(product.catalogSource?.options ?? []).map(originalOptionText).filter(Boolean)}
       />
       {product.catalogSource && (
         <details id="pd-original" open className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
@@ -1119,11 +1139,7 @@ export default function CoupangFieldsSection({
           {/* 원본 네이버 페이지를 화면 왼쪽 절반에 따로 띄운다 — 이 패널과 나란히 보고 옵션값을 대조 */}
           <button
             type="button"
-            onClick={() => {
-              const url = product.sourceUrl || `https://search.shopping.naver.com/catalog/${product.productCode}`;
-              const w = Math.round(window.screen.availWidth / 2);
-              window.open(url, 'naver-original', `left=0,top=0,width=${w},height=${window.screen.availHeight}`);
-            }}
+            onClick={openOriginalSide}
             className="mt-2 rounded-md border border-blue-400 bg-white px-3 py-1.5 text-sm font-semibold text-blue-800 hover:bg-blue-100"
           >
             원본 페이지 옆에 띄우기 (왼쪽 창)
@@ -1160,8 +1176,7 @@ export default function CoupangFieldsSection({
               ) : (
                 <ul className="space-y-1 rounded-md bg-white p-2 border border-blue-100">
                   {product.catalogSource.options.map((option, i) => {
-                    const text = typeof option === 'string' ? option : option && typeof option === 'object'
-                      ? Object.values(option).filter((v) => typeof v === 'string' || typeof v === 'number').join(' · ') : '';
+                    const text = originalOptionText(option);
                     return text ? <li key={i} className="text-sm font-semibold text-gray-900">· {text}</li> : null;
                   })}
                 </ul>
